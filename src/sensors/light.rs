@@ -20,11 +20,19 @@ pub async fn run() {
         Timer::after_millis(100).await;
     }
     let mut bus = i2c::I2c::new(0);
-    match stk3a::id(&mut bus) {
-        Ok(stk3a::PRODUCT_ID) => {}
-        other => {
-            log!(31, 0, "stk3a missing {:?}", other.ok());
-            return;
+    // After a reset the chip, or the bus, may need a moment: keep trying.
+    let mut tries = 0u32;
+    loop {
+        match stk3a::id(&mut bus) {
+            Ok(stk3a::PRODUCT_ID) => break,
+            other => {
+                if tries == 0 || tries == 10 {
+                    log!(31, tries, "stk3a missing {:?}", other.ok());
+                }
+                tries += 1;
+                Timer::after_secs(1).await;
+                bus = i2c::I2c::new(0);
+            }
         }
     }
     if stk3a::init(&mut bus).is_err() {

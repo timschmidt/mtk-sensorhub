@@ -57,11 +57,19 @@ pub async fn run() {
         Timer::after_millis(100).await;
     }
     let mut imu = Sh5001::new();
-    match imu.id() {
-        Ok(sh5001::CHIP_ID) => {}
-        other => {
-            log!(30, 0, "sh5001 missing {:?}", other.ok());
-            return;
+    // After a reset the chip may need a moment: keep trying.
+    let mut tries = 0u32;
+    loop {
+        match imu.id() {
+            Ok(sh5001::CHIP_ID) => break,
+            other => {
+                if tries == 0 || tries == 10 {
+                    log!(30, tries, "sh5001 missing {:?}", other.ok());
+                }
+                tries += 1;
+                Timer::after_secs(1).await;
+                imu = Sh5001::new();
+            }
         }
     }
     if imu.configure().is_err() {

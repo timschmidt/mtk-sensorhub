@@ -62,11 +62,19 @@ pub async fn run() {
         Timer::after_millis(100).await;
     }
     let mut bus = i2c::I2c::new(0);
-    match st480::id(&mut bus) {
-        Ok(st480::ID) => {}
-        other => {
-            log!(41, 0, "st480 missing {:x?}", other.ok());
-            return;
+    // After a reset the chip, or the bus, may need a moment: keep trying.
+    let mut tries = 0u32;
+    loop {
+        match st480::id(&mut bus) {
+            Ok(st480::ID) => break,
+            other => {
+                if tries == 0 || tries == 10 {
+                    log!(41, tries, "st480 missing {:x?}", other.ok());
+                }
+                tries += 1;
+                Timer::after_secs(1).await;
+                bus = i2c::I2c::new(0);
+            }
         }
     }
     let _ = st480::stop(&mut bus);
