@@ -1,0 +1,145 @@
+//! The SCP's I2C controllers: MediaTek's I2C IP (Linux's `i2c-mt65xx`), I2C0
+//! at `0x70028000`. Polled FIFO transfers of up to 8 bytes; a register read is
+//! a write of the register number, then a separate read.
+
+use crate::regs::Reg;
+use crate::time;
+
+const BASES: [usize; 3] = [0x7002_8000, 0x7002_9000, 0x7002_e000];
+
+const DATA_PORT: usize = 0x00;
+const SLAVE_ADDR: usize = 0x04;
+/// Where newer versions of the IP take the address (`slave_addr_ver = 1` in
+/// MediaTek's driver, as for this phone's own I2C controllers).
+const SLAVE_ADDR1: usize = 0x94;
+const INTR_MASK: usize = 0x08;
+const INTR_STAT: usize = 0x0c;
+const CONTROL: usize = 0x10;
+const TRANSFER_LEN: usize = 0x14;
+const TRANSAC_LEN: usize = 0x18;
+pub const TIMING: usize = 0x20;
+const START: usize = 0x24;
+const FIFO_ADDR_CLR: usize = 0x38;
+const SOFTRESET: usize = 0x50;
+// Version 2 of the register map (MT8183 and later).
+const LTIMING: usize = 0x2c;
+const HS: usize = 0x30;
+const IO_CONFIG: usize = 0x34;
+const CLOCK_DIV: usize = 0x48;
+const DCM_EN: usize = 0xf88;
+const EXT_CONF: usize = 0x28;
+/// Start-condition timing for standard mode, as Linux sets it.
+const ST_START_CON: u32 = 0x8001;
+
+const STAT_COMP: u32 = 1 << 0;
+const STAT_ACKERR: u32 = 1 << 1;
+const STAT_HS_NACKERR: u32 = 1 << 2;
+const STAT_ARB_LOST: u32 = 1 << 3;
+const STAT_ALL: u32 = 0x1f;
+const CONTROL_CLK_EXT_EN: u32 = 1 << 3;
+const CONTROL_ACKERR_DET_EN: u32 = 1 << 5;
+
+pub const FIFO_BYTES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Nack,
+    Lost,
+    Timeout,
+    TooLong,
+}
+
+pub struct I2c {
+    base: usize,
+}
+
+impl I2c {
+    pub fn new(n: usize) -> Self {
+        let i2c = I2c { base: BASES[n] };
+        i2c.reg(SOFTRESET).write(1);
+        // A slow, safe clock whatever the source: the source divided by 5,
+        // then by 2 × 64 × 8.
+        i2c.reg(CLOCK_DIV).write(0x0404);
+        i2c.reg(TIMING).write(7 << 8 | 63);
+        i2c.reg(LTIMING).write(7 << 6 | 63);
+        i2c.reg(HS).write(0);
+        i2c.reg(IO_CONFIG).write(3);
+        i2c.reg(DCM_EN).write(0);
+        i2c.reg(EXT_CONF).write(ST_START_CON);
+        i2c
+    }
+
+    /// Set the clock divider register directly (bring-up).
+    pub fn set_clock_div(&mut self, value: u32) {
+        self.reg(CLOCK_DIV).write(value);
+    }
+
+    pub fn reg(&self, offset: usize) -> Reg {
+        Reg(self.base + offset)
+    }
+
+    fn run(&mut self, addr: u8, read: bool, len: usize) -> Result<(), Error> {
+        self.reg(INTR_STAT).write(STAT_ALL);
+        self.reg(INTR_MASK).write(0);
+        let address = u32::from(addr) << 1 | u32::from(read);
+        self.reg(SLAVE_ADDR).write(address);
+        self.reg(SLAVE_ADDR1).write(address);
+        self.reg(TRANSFER_LEN).write(len as u32);
+        self.reg(TRANSAC_LEN).write(1);
+        self.reg(CONTROL).write(CONTROL_CLK_EXT_EN | CONTROL_ACKERR_DET_EN);
+        self.reg(START).write(1);
+        for _ in 0..2000 {
+            let stat = self.reg(INTR_STAT).read();
+            if stat & (STAT_ACKERR | STAT_HS_NACKERR) != 0 {
+                self.reg(INTR_STAT).write(STAT_ALL);
+                self.reg(SOFTRESET).write(1);
+                return Err(Error::Nack);
+            }
+            if stat & STAT_ARB_LOST != 0 {
+                self.reg(INTR_STAT).write(STAT_ALL);
+                self.reg(SOFTRESET).write(1);
+                return Err(Error::Lost);
+            }
+            if stat & STAT_COMP != 0 {
+                self.reg(INTR_STAT).write(STAT_ALL);
+                return Ok(());
+            }
+            time::spin_micros(10);
+        }
+        self.reg(SOFTRESET).write(1);
+        Err(Error::Timeout)
+    }
+
+    pub fn write(&mut self, addr: u8, data: &[u8]) -> Result<(), Error> {
+        if data.is_empty() || data.len() > FIFO_BYTES {
+            return Err(Error::TooLong);
+        }
+        self.reg(FIFO_ADDR_CLR).write(1);
+        for &b in data {
+            self.reg(DATA_PORT).write(u32::from(b));
+        }
+        self.run(addr, false, data.len())
+    }
+
+    pub fn read(&mut self, addr: u8, out: &mut [u8]) -> Result<(), Error> {
+        if out.is_empty() || out.len() > FIFO_BYTES {
+            return Err(Error::TooLong);
+        }
+        self.reg(FIFO_ADDR_CLR).write(1);
+        self.run(addr, true, out.len())?;
+        for b in out.iter_mut() {
+            *b = self.reg(DATA_PORT).read() as u8;
+        }
+        Ok(())
+    }
+
+    /// Read `out.len()` bytes from register `reg` of device `addr`.
+    pub fn read_reg(&mut self, addr: u8, reg: u8, out: &mut [u8]) -> Result<(), Error> {
+        self.write(addr, &[reg])?;
+        self.read(addr, out)
+    }
+
+    pub fn write_reg(&mut self, addr: u8, reg: u8, value: u8) -> Result<(), Error> {
+        self.write(addr, &[reg, value])
+    }
+}

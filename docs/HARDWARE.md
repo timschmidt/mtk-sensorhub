@@ -126,8 +126,22 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   ±16 g, ±2000 °/s, filters on), the phone lying still reads about 2048 counts
   of gravity (1 g). Without Senodia's analog reset sequence the gyroscope shows
   a bias of several degrees per second. **tested**
-- The magnetometer and the light and proximity sensor are presumably on I2C0.
-  **guess**
+- The I2C controllers are MediaTek's I2C/I3C IP, the variant of this phone's
+  own I2C controllers (`mt6983-i2c`, register map "v2"). Three surprises:
+  - Its registers ignore writes until clock gates `+0x30` bits 21 and 22 are
+    set (EC calls them I3C0 and I3C1). **tested**
+  - Its clock select (`+0x50` = 3) only switches while the system clock still
+    runs: done during the core's move to ULPOSC2, it works; afterwards it never
+    does. The same holds for the SPI select. **tested**
+  - It takes the device address at **`+0x94`** (`OFFSET_SLAVE_ADDR1`,
+    `slave_addr_ver = 1` in MediaTek's kernel driver), not `+0x04`: written only
+    to `+0x04`, every address is clocked out as something else and nothing
+    answers. **tested**
+- I2C1 (`0x7002_9000`) and I2C2 (`0x7002_e000`): the first access stalls the
+  core, even with all of MediaTek's clock gates set. Neither has pins on this
+  phone. **tested**
+- On I2C0 answer `0x0c`, the Senodia ST480 magnetometer, and `0x48`, the
+  Sensortek STK3A light and proximity sensor. **tested**
 - Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
 
 ## Booting

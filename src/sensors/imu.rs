@@ -12,7 +12,10 @@ use crate::{clock, log};
 
 #[embassy_executor::task]
 pub async fn run() {
-    clock::spi_from_oscillator();
+    // The clock switch moves SPI to the oscillator; wait for it.
+    while !clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
+        Timer::after_millis(100).await;
+    }
     let mut imu = Sh5001::new();
     match imu.id() {
         Ok(sh5001::CHIP_ID) => {}

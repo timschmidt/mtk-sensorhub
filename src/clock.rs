@@ -126,6 +126,13 @@ pub fn set(mhz: u32) -> bool {
                 // Until sleep is ours: keep the oscillator running through `wfi`.
                 ON_CTRL.modify(|v| v | HIGH_AO | HIGH_CORE_AO);
                 SW_SEL.write(SEL_ULPOSC2);
+                // Move the peripherals too, now, while the system clock still
+                // runs: a clock select switches only while both its clocks run,
+                // and the kernel turns the system clock off after this.
+                let spi = select(SPI_SEL, 2);
+                clk::CG.modify(|v| v | (1 << 3) | (1 << 4));
+                let i2c = select(I2C_SEL, 3);
+                PERIPHERALS_ON_OSCILLATOR.store(spi && i2c, core::sync::atomic::Ordering::Relaxed);
             }
         }
         core0::gpr(3).write(mhz);
@@ -146,6 +153,9 @@ pub fn set(mhz: u32) -> bool {
 pub fn describe() -> [u32; 4] {
     [SW_SEL.read(), ENABLE.read(), SAFE_ACK.read(), Reg(clk::BASE + 0xc).read()]
 }
+
+/// Whether the peripheral clocks moved to the oscillator.
+pub static PERIPHERALS_ON_OSCILLATOR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 static SYSTEM_USERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -219,7 +229,11 @@ pub fn spi_from_oscillator() -> bool {
 
 /// Clock the I2C controllers as MediaTek's firmware does, and ungate them.
 pub fn i2c_clock() -> bool {
-    let ok = select(I2C_SEL, 3);
     clk::CG.modify(|v| v | (1 << 3) | (1 << 4));
-    ok
+    select(I2C_SEL, 3)
+}
+
+/// The I2C clock select, for the log.
+pub fn i2c_select() -> u32 {
+    I2C_SEL.read()
 }
