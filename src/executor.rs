@@ -42,7 +42,11 @@ pub fn run(init: impl FnOnce(Spawner)) -> ! {
             if !WORK.swap(false, Ordering::SeqCst) && IDLE.load(Ordering::Relaxed) == Idle::Wait as u8 {
                 // An interrupt ends the wait even with interrupts masked; it is
                 // taken when the critical section ends.
+                // As MediaTek's idle path: a data-cache barrier before the
+                // wait and an instruction-cache barrier after.
+                crate::cache::op(crate::cache::BARRIER_DCACHE);
                 unsafe { core::arch::asm!("wfi") };
+                crate::cache::op(crate::cache::BARRIER_ICACHE);
             }
         });
     }

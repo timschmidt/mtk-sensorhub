@@ -295,7 +295,26 @@ them first. With the instruction cache on (`MCTREN` bit 0, after EC's
 invalidate operation) and bit 7, the fault moves to the second instruction of
 the trap vector (`0xf0`): fetches from SRAM after waking return invalid words,
 as if part of SRAM lost power. Which SRAM MediaTek's firmware keeps retained,
-and how, is the next thing to find. **open**
+and how, is the next thing to find. With the caches and MPU set up as
+MediaTek's firmware has them (below) and a vectored trap table, bit 7 instead
+sends the core, on waking, to a fixed low address: an illegal instruction at
+`0x10`, inside the bootloader's region table. So waking from clock-gated sleep
+enters somewhere of the hardware's choosing; MediaTek's image keeps data there
+too, so its wake entry is configured elsewhere (CSR `0xbd0`'s other bits are the
+first suspect). **open**
+
+### Caches and the MPU
+
+MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
+return stack) and programs the MPU from a table at `0x73d70` (start, end,
+attributes R `0x40`, W `0x80`, C `0x100`, B `0x200`): SRAM code and data cached,
+registers and shared memory not. Ours does the same for SRAM below `0xb2000`,
+the mailboxes, the SCP's and the application processor's registers and the DRAM
+window (EC's `cache_init` format: low CSR `0x9e0 + n` = start | attributes, high
+`0x9f0 + n` = end, enables in `0x9c0`, MPU on with `MCTREN` bit 8). Two traps:
+the caches must be switched on before they are invalidated, and the D-cache then
+**flushed** (op `0x1c`), not invalidated (`0x18`): invalidation drops the stores
+made since it came on, the stack among them. **tested**
 
 ### Watchdog
 

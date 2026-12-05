@@ -66,7 +66,10 @@ _loader:
     la gp, __global_pointer$
     .option pop
     la sp, _stack_top
-    la t0, _trap_entry
+    /* Vectored, as MediaTek's loader sets it: waking from clock-gated sleep
+     * enters at the interrupt's vector whatever the mode says. */
+    la t0, _vectors
+    ori t0, t0, 1
     csrw mtvec, t0
     csrw mscratch, zero
     li t0, 0x2000           /* mstatus.FS: the FPU on */
@@ -89,8 +92,19 @@ _park:
     wfi
     j 5b
 
-    /* Traps: save what a call may clobber, let Rust handle it, return. */
+    /* The vector table: every cause goes to the one handler. */
     .section .text.trap, "ax"
+    .balign 256
+    .globl _vectors
+_vectors:
+    .option push
+    .option norvc
+    .rept 32
+    j _trap_entry
+    .endr
+    .option pop
+
+    /* Traps: save what a call may clobber, let Rust handle it, return. */
     .balign 4
     .globl _trap_entry
 _trap_entry:

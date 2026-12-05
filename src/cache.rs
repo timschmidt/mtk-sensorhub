@@ -1,0 +1,80 @@
+//! Caches and the memory protection unit, as MediaTek's firmware sets them
+//! (its table at 0x73d70) and ChromiumOS EC's `cache_init` programs them:
+//! SRAM code and data cached; what others share with us (the mailboxes, the
+//! registers, the DRAM window with the kernel's rings) uncached.
+
+use crate::regs::csr;
+use crate::{csr_set, csr_write};
+
+const MPU_ENTRY_EN: u16 = 0x9c0;
+
+/// Attributes of an MPU entry, in its low CSR with the start address.
+const R: u32 = 1 << 6;
+const W: u32 = 1 << 7;
+const C: u32 = 1 << 8;
+const B: u32 = 1 << 9;
+
+const MCTREN_ICACHE: u32 = 1 << 0;
+const MCTREN_DCACHE: u32 = 1 << 1;
+const MCTREN_BTB: u32 = 1 << 4;
+const MCTREN_RAS: u32 = 1 << 5;
+const MCTREN_MPU: u32 = 1 << 8;
+
+/// (start, end, attributes)
+const ENTRIES: [(u32, u32, u32); 5] = [
+    (0x0000_0000, 0x000b_2000, R | W | C | B),
+    (0x000b_2000, 0x000b_4000, R | W),
+    (0x6000_0000, 0x6130_0000, R | W),
+    (0x7000_0000, 0x7010_0000, R | W),
+    (0xc000_0000, 0xd000_0000, R | W),
+];
+
+/// A cache operation (EC's encoding): `op` in t0.
+#[inline(always)]
+pub fn op(op: u32) {
+    // SAFETY: MediaTek's cache-maintenance instruction.
+    unsafe { core::arch::asm!(".word (5 << 15) | 0x400f", in("t0") op) };
+}
+
+pub const INVALIDATE_ICACHE: u32 = 0x08;
+pub const INVALIDATE_DCACHE: u32 = 0x18;
+pub const FLUSH_DCACHE: u32 = 0x1c;
+pub const BARRIER_ICACHE: u32 = 0x00;
+pub const BARRIER_DCACHE: u32 = 0x10;
+
+pub fn init() {
+    init_mpu();
+    csr_set!(csr::MCTREN, MCTREN_MPU);
+    // EC's order: switch the caches on, then invalidate them (an operation on a
+    // cache that is off does nothing, and it may come up holding garbage).
+    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_DCACHE | MCTREN_BTB | MCTREN_RAS);
+    op(INVALIDATE_ICACHE);
+    // Flush, not invalidate: stores since the cache came on must not be lost.
+    op(FLUSH_DCACHE);
+    // SAFETY: on the one running hart.
+    unsafe { core::arch::asm!("fence.i") };
+}
+
+/// The memory map in the MPU; not yet switched on (see `init`).
+fn init_mpu() {
+    let mut enabled = 0u32;
+    for (i, (start, end, attributes)) in ENTRIES.iter().enumerate() {
+        let (low, high) = (start | attributes, *end);
+        // The MPU's CSRs are numbered, so each needs its own instruction.
+        macro_rules! entry {
+            ($n:literal) => {{
+                csr_write!(0x9e0 + $n, low);
+                csr_write!(0x9f0 + $n, high);
+            }};
+        }
+        match i {
+            0 => entry!(0),
+            1 => entry!(1),
+            2 => entry!(2),
+            3 => entry!(3),
+            _ => entry!(4),
+        }
+        enabled |= 1 << i;
+    }
+    csr_write!(MPU_ENTRY_EN, enabled);
+}

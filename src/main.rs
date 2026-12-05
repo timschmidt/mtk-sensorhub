@@ -5,6 +5,7 @@
 #![no_main]
 
 mod boot;
+mod cache;
 mod clock;
 mod debug;
 mod dram;
@@ -61,6 +62,7 @@ extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32) {
 extern "C" fn rust_start() -> ! {
     let previous = debug::previous();
     let watchdog_found = watchdog::found();
+    cache::init();
     debug::stage(1);
     irq::init();
     clock::init();
