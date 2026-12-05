@@ -313,6 +313,27 @@ clock controller's interrupt (42) never fires, and once it faulted at `0x69` and
 once re-entered start-up without clearing `.bss`. Entering MediaTek's sleep
 needs something not found yet, probably a handshake with the power manager.
 
+**The handshake, found.** MediaTek's idle path (code at `0x4510`) masks
+interrupts, calls a pre-sleep routine (`0x918c`, with its helper `0x95ae`),
+runs a D-cache barrier, `wfi`, an I-cache barrier, then a post-sleep routine
+(`0x967c`). The helper sets clock control `+0x34` bit 0 (a sleep request) and
+polls `+0x9c` **bit 30** until it is set, asserting on a timeout; after waking,
+`+0x34` bit 0 is cleared again. (Bit 30 of `+0x9c` is therefore a status bit;
+writing it, as we used to, does nothing.) The register choices go through a
+custom instruction, opcode `0x33` with funct7 `0x10` and funct3 `7` (e.g.
+`0x20d67633`), which behaves as a conditional move, `rd = rs1 ? rs2 : rd`; the
+flags it tests are bytes at `0x789e4`-`0x789f0`, all set to 1 at start-up
+(`0x990c`). Ours now does the same around every `wfi`, and the hardware
+acknowledges every request (thousands a minute, no timeouts). Residency stays
+0 % without `MCTREN` bit 7. **tested**
+
+With the handshake, clean caches and bit 7 (set where MediaTek's start-up sets
+it, `0x9960`), the SCP does reach its sleep clock for a few samples, then takes
+an illegal instruction at `0x10` again; adding MediaTek's loader CSR set-up
+changes nothing. One such run also hung Linux on the application processor
+(USB networking stopped answering) until the phone was restarted by hand, so
+experiments with bit 7 need someone at the phone. **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
@@ -333,6 +354,17 @@ already spawned, register writes that never reach the hardware). Discarding the
 caches at the start of the loader did not help either (the run then never got
 past the clock switch). The I-cache, BTB and return stack are on: the restored
 code is the same code. **tested**
+
+The I-cache, too, keeps its lines across resets and reboots, and an
+invalidation (op `0x08`) while it is off does nothing. Switching it on and then
+invalidating it from ordinary code ran stale instructions from an earlier
+build in between (an illegal instruction at the `fence.i` after the switch, and
+runs that failed until MediaTek's firmware had been booted once in between).
+Executing from SRAM the MPU marks uncached is not possible either (the core
+loops on its own trap vector; every code region in MediaTek's table is
+cacheable). So the switch-on and the invalidation run from `_icache_on`, at a
+fixed, line-aligned place in the loader whose bytes never change and which no
+firmware otherwise runs with the cache on. **tested**
 
 **Neither a reset of the SCP nor a reboot of the phone clears `MCTREN`**: the
 caches keep their lines, even from the previously flashed firmware. Our loader
