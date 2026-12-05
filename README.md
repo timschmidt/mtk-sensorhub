@@ -20,7 +20,7 @@ kernel works with it:
   handshakes, sleep control, the oscillator calibration and clock scaling on
   the hub's own low-power oscillator (250 and 330 MHz, as the kernel asks);
 - the SPI and I2C controllers; the SH5001 accelerometer and gyroscope on SPI1,
-  the STK3A light and proximity sensor on I2C0;
+  the STK3A light and proximity sensor and the ST480 magnetometer on I2C0;
 - the kernel's sensor protocol (MediaTek's "sensorhub 2.0"): its rings in shared
   DRAM, the sensor list, enable, disable, flush, time synchronisation and data.
   The accelerometer and gyroscope reach Linux's IIO devices through the vendor
@@ -28,14 +28,18 @@ kernel works with it:
 - virtual sensors computed on the hub: gravity, linear acceleration, the game
   rotation vector (Mahony's filter), the gyroscope's bias learned while still
   (and the uncalibrated sensors), a step detector and counter, device
-  orientation, motion, stillness and significant motion;
+  orientation, motion, stillness, significant motion and a double-chop
+  gesture; with the magnetometer, the rotation vector, the geomagnetic rotation
+  vector and the orientation sensor;
+- batching: data waits in the ring up to the latency the kernel allows;
+- the instruction cache, branch prediction and MPU as MediaTek's firmware sets
+  them, and its sleep handshake around every `wfi`;
 - a log, through a kernel message that the kernel prints.
 
-Not yet: the ST480 magnetometer (it answers, but not yet with data), and with it
-the compass-based rotation vectors; the SH5001's FIFO and interrupts, batching,
-gestures; voice wake-up and the other services MediaTek's firmware provides.
-Power: the hub sleeps between events with hardware sleep, set up as MediaTek's
-firmware does; how its consumption compares is not measured yet.
+Not yet: deep sleep (the hub waits in `wfi` but never reaches the sleep clock,
+where MediaTek's firmware spends 99 % of its idle time; see docs/HARDWARE.md,
+"Deep sleep"); the SH5001's FIFO and interrupts; voice wake-up and the other
+services MediaTek's firmware provides.
 
 What we know about the hardware, and how we know it, is in
 [docs/HARDWARE.md](docs/HARDWARE.md): none of it is documented by MediaTek.
