@@ -271,6 +271,28 @@ sensor reads, no reset. Without them (sleep disabled, always-on bits set), the
 SCP on ULPOSC2 sometimes does not come back from `wfi`. Which of these matter,
 and what each does, is **open**; that the set works is **tested**.
 
+### Deep sleep
+
+Measured from Linux by sampling the clock select's status (bits 8-11 of
+`0x1072_1000`, every 100 us; `research/scp/probes/scp-sleep-sample.c` in the
+port): with MediaTek's firmware the SCP runs on its sleep clock (status `0x200`)
+**99.3 %** of the time idle and **95.3 %** while Linux reads the accelerometer
+continuously. With ours, 0 %: the core waits in `wfi` (its program counter sits
+after the instruction), but the SCP never enters hardware sleep, and ULPOSC2
+keeps running.
+
+Since then every register Linux can read in `0x1072_0000`-`0x1072_ffff` has been
+set as MediaTek's firmware has it (clock control `+0x20`, `+0x34`, `+0x40`,
+`+0x44`, `+0x9c` bit 30, `+0xa0`, `+0xf0`, `+0xf4`; system configuration `+0xf0`,
+`+0xf4`; core 0 `+0x1c`; CSR `0xbd0` bits 0 and 4; peripheral clock gates open
+only around transfers): still 0 %. What remains is MediaTek's `MCTREN` bit 7,
+which its sleep set-up (code at `0x9942`) sets: with it, the first instruction
+after waking (the trap vector) raises an illegal-instruction fault, as if the
+fetch returned zeros, with the longest settle times too. MediaTek's idle path
+also puts a data-cache barrier before `wfi` and an instruction-cache barrier
+after (EC's cache operations), arms every wake-enabled interrupt and regroups
+them first. **open**
+
 ### Watchdog
 
 `0x7003_0034` reads `0x0800_0000` at start, not EC's layout (enable in bit 31,

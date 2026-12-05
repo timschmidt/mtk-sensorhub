@@ -5,7 +5,7 @@ use embassy_time::{Duration, Timer};
 
 use super::stk3a;
 use crate::hub::{self, action, sensor};
-use crate::{clock, i2c, log, regs};
+use crate::{clock, i2c, log};
 
 /// Proximity counts above this are "near". Uncalibrated: at rest on a desk the
 /// sensor reads about 20.
@@ -19,8 +19,6 @@ pub async fn run() {
     while !clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
         Timer::after_millis(100).await;
     }
-    // The I2C controllers' registers need these gates (EC calls them I3C).
-    regs::clk::CG.modify(|v| v | (1 << 21) | (1 << 22));
     let mut bus = i2c::I2c::new(0);
     match stk3a::id(&mut bus) {
         Ok(stk3a::PRODUCT_ID) => {}

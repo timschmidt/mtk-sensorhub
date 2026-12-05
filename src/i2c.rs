@@ -62,6 +62,7 @@ pub struct I2c {
 
 impl I2c {
     pub fn new(n: usize) -> Self {
+        let _gate = crate::clock::Gate::open(crate::clock::GATE_I2C);
         let i2c = I2c { base: BASES[n] };
         i2c.reg(SOFTRESET).write(1);
         // A slow, safe clock whatever the source: the source divided by 5,
@@ -90,6 +91,7 @@ impl I2c {
     /// start. `tx` bytes are written; with `rx` > 0 after `tx`, a repeated
     /// start reads `rx` bytes (or only reads if `tx` is empty).
     fn transact(&mut self, addr: u8, tx: &[u8], rx: usize) -> Result<(), Error> {
+        let _gate = crate::clock::Gate::open(crate::clock::GATE_I2C);
         let read_only = tx.is_empty();
         let mut control = CONTROL_CLK_EXT_EN | CONTROL_ACKERR_DET_EN;
         if !read_only && rx > 0 {
@@ -147,6 +149,7 @@ impl I2c {
     }
 
     fn drain(&self, out: &mut [u8]) {
+        let _gate = crate::clock::Gate::open(crate::clock::GATE_I2C);
         for b in out.iter_mut() {
             *b = self.reg(DATA_PORT).read() as u8;
         }

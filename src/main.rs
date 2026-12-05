@@ -108,6 +108,7 @@ async fn status() {
     loop {
         embassy_time::Timer::after_secs(20).await;
         let (synced, rings, sent, refused) = hub::status();
+        log!(9, 0, "irq {:x} {:x} {:x} vic {:x}", irq::pending(0), irq::pending(1), irq::pending(2), csr_read!(regs::csr::VIC_MIPEND_G0));
         log!(
             9,
             sent,

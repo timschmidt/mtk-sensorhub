@@ -107,17 +107,24 @@ pub fn init() {
 /// no always-on bits, and registers whose meaning is not known yet.
 fn sleep_like_mediatek() {
     ON_CTRL.modify(|v| v & !(HIGH_AO | HIGH_CORE_AO));
+    // MediaTek's sleep set-up (its code at 0x9942): clock gating of the core
+    // on `wfi`, then these bits, then sleep enabled.
+    // MediaTek's firmware also sets MCTREN bit 7 here (clock gating of the
+    // core in `wfi`, which lets the SCP into deep sleep). For us the first
+    // instruction after waking then faults, even with the longest settle
+    // times; see docs/HARDWARE.md, "Deep sleep".
+    Reg(clk::BASE + 0x34).modify(|v| v & !1);
+    Reg(clk::BASE + 0x40).modify(|v| v & !3);
+    SLEEP_CTRL.modify(|v| v & !0x101);
     SLEEP_CTRL.write(3);
-    for (offset, value) in [
-        (0x10, 0x8),
-        (0x28, 0x4),
-        (0x60, 0x40),
-        (0x64, 0x1),
-        (0x70, 0x80),
-        (0xa0, 0x1),
-        (0xf0, 0x2000_0001),
-        (0xf4, 0x2000_0001),
-    ] {
+    // As MediaTek's firmware has it: bit 30 of the general control.
+    GENERAL_CTRL.modify(|v| v | (1 << 30));
+    // Set in MediaTek's firmware while it runs, unnamed: core 0's +0x1c and
+    // the system configuration's +0xf0.
+    Reg(crate::regs::core0::BASE + 0x1c).write(1);
+    Reg(0x7002_40f0).write(0x10);
+    Reg(0x7002_40f4).write(0x8033);
+    for (offset, value) in [(0xa0, 0x1), (0xf0, 0x2000_0001), (0xf4, 0x2000_0001)] {
         Reg(clk::BASE + offset).write(value);
     }
 }
@@ -149,6 +156,8 @@ pub fn set(mhz: u32) -> bool {
                 // runs: a clock select switches only while both its clocks run,
                 // and the kernel turns the system clock off after this.
                 let spi = select(SPI_SEL, 2);
+                // The UARTs too: on the system clock they would hold it.
+                UART_SEL.write(2 | 2 << 16);
                 clk::CG.modify(|v| v | (1 << 3) | (1 << 4));
                 let i2c = select(I2C_SEL, 3);
                 PERIPHERALS_ON_OSCILLATOR.store(spi && i2c, core::sync::atomic::Ordering::Relaxed);
@@ -226,6 +235,8 @@ impl Drop for SystemClock {
 /// Clock source of the SPI controllers: 0 system, 2 ULPOSC; bits 8-11 read
 /// back the source in use, one-hot.
 const SPI_SEL: Reg = Reg(clk::BASE + 0x4c);
+/// Clock sources of UART0 (bits 0-1) and UART1 (bits 16-17): 2 is ULPOSC.
+const UART_SEL: Reg = Reg(clk::BASE + 0x44);
 /// Clock source of the I2C controllers; MediaTek's firmware uses 3.
 const I2C_SEL: Reg = Reg(clk::BASE + 0x50);
 
@@ -256,3 +267,38 @@ pub fn i2c_clock() -> bool {
 pub fn i2c_select() -> u32 {
     I2C_SEL.read()
 }
+
+/// Clock gates a peripheral needs, set while the guard lives and cleared after:
+/// a gate left open keeps the SCP out of deep sleep. Counted per bit.
+pub struct Gate(u32);
+
+static GATE_USERS: [core::sync::atomic::AtomicU8; 32] = [const { core::sync::atomic::AtomicU8::new(0) }; 32];
+
+impl Gate {
+    pub fn open(bits: u32) -> Self {
+        critical_section::with(|_| {
+            for bit in 0..32 {
+                if bits & (1 << bit) != 0 && GATE_USERS[bit].fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 0 {
+                    clk::CG.modify(|v| v | (1 << bit));
+                }
+            }
+        });
+        Gate(bits)
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        critical_section::with(|_| {
+            for bit in 0..32 {
+                if self.0 & (1 << bit) != 0 && GATE_USERS[bit].fetch_sub(1, core::sync::atomic::Ordering::Relaxed) == 1 {
+                    clk::CG.modify(|v| v & !(1 << bit));
+                }
+            }
+        });
+    }
+}
+
+/// The gates of SPI1, and of the I2C/I3C controllers.
+pub const GATE_SPI1: u32 = 1 << 14;
+pub const GATE_I2C: u32 = (1 << 21) | (1 << 22);

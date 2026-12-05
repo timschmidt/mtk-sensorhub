@@ -27,6 +27,9 @@ region_info:
 
     .section .loader.text, "ax"
 _loader:
+    /* MediaTek's loader sets bits 0 and 4 of its CSR 0xbd0 first thing; without
+     * them the SCP never enters hardware sleep on `wfi`. */
+    csrsi 0xbd0, 0x11
     csrw mie, zero
     csrr t0, mhartid
     bnez t0, _park

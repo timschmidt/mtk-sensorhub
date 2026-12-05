@@ -166,6 +166,7 @@ pub mod irq {
 pub mod csr {
     pub const VIC_MILMS_G: u16 = 0x5c4;
     pub const VIC_MICAUSE: u16 = 0x5c5;
+    pub const VIC_MIPEND_G0: u16 = 0x5d0;
     pub const VIC_MIMASK_G0: u16 = 0x5d8;
     pub const VIC_MIWAKEUP_G0: u16 = 0x5e0;
     pub const VIC_MILSEL_G0: u16 = 0x5e8;

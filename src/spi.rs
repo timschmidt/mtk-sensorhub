@@ -3,7 +3,7 @@
 //! without DMA. One transfer is up to 32 bytes, full duplex, chip select held
 //! for its length.
 
-use crate::regs::{Reg, clk};
+use crate::regs::Reg;
 use crate::time;
 
 const BASES: [usize; 2] = [0x7002_a000, 0x7002_b000];
@@ -44,13 +44,14 @@ pub enum Error {
 
 pub struct Spi {
     base: usize,
+    n: usize,
 }
 
 impl Spi {
     /// Bus `n` (0 or 1), with the clock divided by `2 * half_period`.
     pub fn new(n: usize, mode: Mode, half_period: u32) -> Self {
-        clk::CG.modify(|v| v | CG_BITS[n]);
-        let spi = Spi { base: BASES[n] };
+        let _gate = crate::clock::Gate::open(CG_BITS[n]);
+        let spi = Spi { base: BASES[n], n };
         spi.reg(CMD).modify(|v| v | CMD_RST);
         spi.reg(CMD).modify(|v| v & !CMD_RST);
         let polarity = match mode {
@@ -75,6 +76,7 @@ impl Spi {
         if buf.is_empty() || buf.len() > FIFO_BYTES {
             return Err(Error::TooLong);
         }
+        let _gate = crate::clock::Gate::open(CG_BITS[self.n]);
         let len = buf.len();
         // Chip select idle 4 clocks, one packet of `len` bytes.
         self.reg(CFG1).write(3 | ((len as u32 - 1) << 16));
