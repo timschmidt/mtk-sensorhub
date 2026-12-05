@@ -90,7 +90,8 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
     }
 
     spawner.spawn(sensors::imu::run().unwrap());
-    spawner.spawn(probe_i2c().unwrap());
+    spawner.spawn(sensors::light::run().unwrap());
+    spawner.spawn(status().unwrap());
 
     loop {
         let message = ipi::INBOX.receive().await;
@@ -102,28 +103,22 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
 
 
 
-/// Bring-up: who answers on the I2C buses.
+
+/// Every 20 seconds, a line of state for the log.
 #[embassy_executor::task]
-async fn probe_i2c() {
-    embassy_time::Timer::after_secs(30).await;
-    // MediaTek's firmware's gates (timers, I2C, DMA channels), and the I3C ones.
-    regs::clk::CG.modify(|v| v | (1 << 21) | (1 << 22));
-    for div in [0x0404u32] {
-        let mut bus = i2c::I2c::new(0);
-        bus.set_clock_div(div);
-        let start = time::ticks();
-        let (mut nack, mut found) = (0u32, 0u32);
-        for addr in 0x08u8..0x78 {
-            let mut b = [0u8];
-            match bus.read(addr, &mut b) {
-                Ok(()) => {
-                    found += 1;
-                    log!(41, u32::from(addr), "i2c0 {:x} answers {:x}", addr, b[0]);
-                }
-                Err(_) => nack += 1,
-            }
-        }
-        let took = time::ticks().wrapping_sub(start);
-        log!(41, found, "div {:x}: {} found {} nack, {} ticks", div, found, nack, took);
+async fn status() {
+    loop {
+        embassy_time::Timer::after_secs(20).await;
+        let (synced, rings, sent, refused) = hub::status();
+        log!(
+            9,
+            sent,
+            "s{} r{} p{} sent {} no {:?}",
+            u8::from(synced),
+            u8::from(rings),
+            u8::from(clock::PERIPHERALS_ON_OSCILLATOR.load(core::sync::atomic::Ordering::Relaxed)),
+            sent,
+            refused
+        );
     }
 }

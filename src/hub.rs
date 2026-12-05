@@ -36,6 +36,10 @@ pub fn crc8(bytes: &[u8]) -> u8 {
 pub mod sensor {
     pub const ACCELEROMETER: u8 = 1;
     pub const GYROSCOPE: u8 = 4;
+    pub const LIGHT: u8 = 5;
+    pub const PROXIMITY: u8 = 8;
+    /// Types we keep state for.
+    pub const COUNT: usize = 16;
 }
 
 mod ctrl {
@@ -95,14 +99,35 @@ pub fn host_time(ns: u64) -> Option<(u64, u64)> {
 }
 static TIMESYNC: Mutex<RefCell<Option<TimeSync>>> = Mutex::new(RefCell::new(None));
 
-/// What the kernel wants of each sensor: sampling period in ns, 0 when off.
-pub static ACC_PERIOD_NS: AtomicU32 = AtomicU32::new(0);
-pub static GYRO_PERIOD_NS: AtomicU32 = AtomicU32::new(0);
-pub static FLUSH_ACC: AtomicBool = AtomicBool::new(false);
-pub static FLUSH_GYRO: AtomicBool = AtomicBool::new(false);
-/// Wakes the sampler when the configuration changes.
-pub static CHANGED: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> =
-    embassy_sync::signal::Signal::new();
+/// What the kernel wants of each sensor type: sampling period in ns, 0 when
+/// off; and whether it asked for a flush.
+pub static PERIOD_NS: [AtomicU32; sensor::COUNT] = [const { AtomicU32::new(0) }; sensor::COUNT];
+pub static FLUSH: [AtomicBool; sensor::COUNT] = [const { AtomicBool::new(false) }; sensor::COUNT];
+
+pub fn period(sensor_type: u8) -> u32 {
+    PERIOD_NS[usize::from(sensor_type)].load(Ordering::Relaxed)
+}
+
+pub fn take_flush(sensor_type: u8) -> bool {
+    FLUSH[usize::from(sensor_type)].swap(false, Ordering::Relaxed)
+}
+type Changed = embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()>;
+
+/// Wakes a sampling task when the kernel changes one of its sensors. One per
+/// task: a signal holds a single waiter.
+pub mod group {
+    pub const IMU: usize = 0;
+    pub const LIGHT: usize = 1;
+    pub const COUNT: usize = 2;
+}
+pub static CHANGED: [Changed; group::COUNT] = [const { Changed::new() }; group::COUNT];
+
+fn group_of(sensor_type: u8) -> usize {
+    match sensor_type {
+        sensor::LIGHT | sensor::PROXIMITY => group::LIGHT,
+        _ => group::IMU,
+    }
+}
 
 /// One entry of the sensor list (`struct share_mem_info`).
 struct Info {
@@ -115,9 +140,11 @@ struct Info {
 /// Values reach the kernel multiplied by the gain: m/s² and rad/s times 1000.
 pub const GAIN: u32 = 1000;
 
-const SENSORS: [Info; 2] = [
+const SENSORS: [Info; 4] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
+    Info { sensor_type: sensor::PROXIMITY, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
 ];
 
 pub fn now_ns() -> u64 {
@@ -179,6 +206,17 @@ async fn send_list() {
 /// A data item (`struct share_mem_data`, 36 bytes) into the data ring, and a
 /// notification with the write position and the time pair the kernel's
 /// clock filter wants.
+/// Data items sent, and refused (by cause: no time yet, no ring, ring full).
+pub static SENT: AtomicU32 = AtomicU32::new(0);
+pub static REFUSED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// A one-line summary for the log.
+pub fn status() -> (bool, bool, u32, [u32; 3]) {
+    let synced = critical_section::with(|cs| TIMESYNC.borrow_ref(cs).is_some());
+    let rings = critical_section::with(|cs| RINGS.borrow_ref(cs)[payload::DATA as usize] != 0);
+    (synced, rings, SENT.load(Ordering::Relaxed), REFUSED.each_ref().map(|r| r.load(Ordering::Relaxed)))
+}
+
 pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [i32; 6]) -> bool {
     static REPORTED: AtomicU32 = AtomicU32::new(0);
     let report = |why: u32, a: u32, b: u32| {
@@ -188,10 +226,12 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
     };
     // Times in the kernel's terms; nothing can be timed before it sends its time.
     let Some((timestamp, _)) = host_time(timestamp_ns) else {
+        REFUSED[0].fetch_add(1, Ordering::Relaxed);
         report(3, 0, 0);
         return false;
     };
     let Some(mut ring) = ring(payload::DATA) else {
+        REFUSED[1].fetch_add(1, Ordering::Relaxed);
         report(0, 0, 0);
         return false;
     };
@@ -203,11 +243,17 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
         words[3 + i] = *v as u32;
     }
     let Some(wp) = ring.push(&words) else {
+        REFUSED[2].fetch_add(1, Ordering::Relaxed);
         report(1, ring.size(), ring.item_size());
         return false;
     };
     let _ = wp;
+    SENT.fetch_add(1, Ordering::Relaxed);
     let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
+    static SHOWN: AtomicU32 = AtomicU32::new(0);
+    if SHOWN.fetch_add(1, Ordering::Relaxed) % 50 == 0 {
+        log!(26, 0, "N{} {} {}", now / 1000, counter / 13, timestamp / 1000);
+    }
     send_notify(
         sensor_type,
         notify::DATA,
@@ -267,6 +313,7 @@ async fn control(message: &Message) {
                     *sync = Some(TimeSync { our_ns, host_ns, host_counter, rate_ppm });
                     rate_ppm
                 });
+                log!(25, 0, "Y{} {} {}", host_ns / 1000, host_counter / 13, our_ns / 1000);
                 if rate_ppm.abs_diff(DEFAULT_RATE_PPM) > 100 {
                     log!(25, rate_ppm as u32, "clock rate {} ppm", rate_ppm);
                 }
@@ -278,10 +325,10 @@ async fn control(message: &Message) {
                 } else {
                     0
                 };
-                let (rate, flush) = match sensor_type {
-                    sensor::ACCELEROMETER => (&ACC_PERIOD_NS, &FLUSH_ACC),
-                    sensor::GYROSCOPE => (&GYRO_PERIOD_NS, &FLUSH_GYRO),
-                    _ => {
+                let known = SENSORS.iter().any(|s| s.sensor_type == sensor_type);
+                let (rate, flush) = match known {
+                    true => (&PERIOD_NS[usize::from(sensor_type)], &FLUSH[usize::from(sensor_type)]),
+                    false => {
                         log!(22, u32::from(sensor_type), "no sensor {} cmd {}", sensor_type, command);
                         return ack(sequence, sensor_type, command, -1).await;
                     }
@@ -292,7 +339,7 @@ async fn control(message: &Message) {
                     rate.store(period, Ordering::Relaxed);
                 }
                 log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
-                CHANGED.signal(());
+                CHANGED[group_of(sensor_type)].signal(());
                 0
             }
             _ => {

@@ -142,6 +142,22 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   phone. **tested**
 - On I2C0 answer `0x0c`, the Senodia ST480 magnetometer, and `0x48`, the
   Sensortek STK3A light and proximity sensor. **tested**
+- Two more I2C surprises: clearing the FIFO needs bits 0-2 of `+0x38`, not bit
+  0 alone, and the transaction must be programmed in MediaTek's driver's order
+  (control, address, status, FIFO clear, lengths, then the bytes): filled before
+  `CONTROL` is written, the FIFO keeps sending the first byte it ever held.
+  **tested**
+- **STK3A** (product ID `0x52` at `0x3e`): state `0x00`, light control `0x02`,
+  flags `0x10` (bit 7 a new light result, bit 6 a new proximity one), proximity
+  `0x11`–`0x12`, light **`0x15`–`0x16`** (not `0x13` as in Sensortek's STK3x
+  drivers), big-endian. The light control comes up as `0x05`, an integration
+  too long for a reading; `0x39` gives about 1.15 lux per count against
+  MediaTek's firmware in the same light. **tested**
+- **ST480** answers its address but neither the MLX90393-style commands that
+  Senodia's Android ST480 driver uses (`0x80`, `0xf0`, `0x60…`, `0x3e`, `0x4e`)
+  nor plain register reads give data: its registers read zero except
+  `0x0a`–`0x0b` (`98 ba`) and `0x14`–`0x15` (`e1 b5`). MediaTek's firmware
+  calls it "st480ms" and reads it. **open**
 - Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
 
 ## Booting
@@ -249,6 +265,17 @@ alone, it has not fired. **open**
 The kernel prints 32 entries of a branch trace when it resets the SCP
 (`[SCP] C0:H0:nn:from::to`). With our firmware they are garbage: MediaTek's
 firmware must switch tracing on. **seen**
+
+## Time
+
+The kernel keeps a clock filter: each data notification carries our time and an
+estimate of its counter, from which it works out an offset; `hf_manager` drops
+events not later than the moment a client enabled the sensor. We send times
+already in its boot-time terms (from its periodic TIMESYNC, every 10 s, our
+clock's rate measured between them: 1 000 000 ppm), so the offset should be
+zero. Even so the filter logs "jump too large" (10–40 ms, sometimes far more),
+and the first reading after a pause of more than 10 s often times out, the next
+succeeds. **open**
 
 ## The kernel's protocol
 

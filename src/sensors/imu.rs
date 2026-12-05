@@ -28,22 +28,22 @@ pub async fn run() {
         log!(30, 1, "sh5001 configure failed");
     }
     loop {
-        for (flag, kind) in [(&hub::FLUSH_ACC, sensor::ACCELEROMETER), (&hub::FLUSH_GYRO, sensor::GYROSCOPE)] {
-            if flag.swap(false, Ordering::Relaxed) {
+        for kind in [sensor::ACCELEROMETER, sensor::GYROSCOPE] {
+            if hub::take_flush(kind) {
                 hub::send_data(kind, action::FLUSH, hub::now_ns(), [0; 6]).await;
             }
         }
-        let acc = hub::ACC_PERIOD_NS.load(Ordering::Relaxed);
-        let gyro = hub::GYRO_PERIOD_NS.load(Ordering::Relaxed);
+        let acc = hub::period(sensor::ACCELEROMETER);
+        let gyro = hub::period(sensor::GYROSCOPE);
         let period = match (acc, gyro) {
             (0, 0) => {
-                hub::CHANGED.wait().await;
+                hub::CHANGED[hub::group::IMU].wait().await;
                 continue;
             }
             (0, p) | (p, 0) => p,
             (a, g) => a.min(g),
         };
-        select(Timer::after(Duration::from_nanos(u64::from(period))), hub::CHANGED.wait()).await;
+        select(Timer::after(Duration::from_nanos(u64::from(period))), hub::CHANGED[hub::group::IMU].wait()).await;
         let Ok(sample) = imu.sample() else {
             log!(30, 2, "sh5001 read failed");
             continue;
