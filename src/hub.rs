@@ -35,11 +35,13 @@ pub fn crc8(bytes: &[u8]) -> u8 {
 /// Sensor types (`hf_sensor_type.h`).
 pub mod sensor {
     pub const ACCELEROMETER: u8 = 1;
+    pub const MAGNETIC_FIELD: u8 = 2;
     pub const GYROSCOPE: u8 = 4;
     pub const LIGHT: u8 = 5;
     pub const PROXIMITY: u8 = 8;
     pub const GRAVITY: u8 = 9;
     pub const LINEAR_ACCELERATION: u8 = 10;
+    pub const MAGNETIC_FIELD_UNCALIBRATED: u8 = 14;
     pub const GAME_ROTATION_VECTOR: u8 = 15;
     pub const GYROSCOPE_UNCALIBRATED: u8 = 16;
     pub const SIGNIFICANT_MOTION: u8 = 17;
@@ -136,13 +138,15 @@ type Changed = embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::C
 pub mod group {
     pub const IMU: usize = 0;
     pub const LIGHT: usize = 1;
-    pub const COUNT: usize = 2;
+    pub const MAGNETIC: usize = 2;
+    pub const COUNT: usize = 3;
 }
 pub static CHANGED: [Changed; group::COUNT] = [const { Changed::new() }; group::COUNT];
 
 fn group_of(sensor_type: u8) -> usize {
     match sensor_type {
         sensor::LIGHT | sensor::PROXIMITY => group::LIGHT,
+        sensor::MAGNETIC_FIELD | sensor::MAGNETIC_FIELD_UNCALIBRATED => group::MAGNETIC,
         _ => group::IMU,
     }
 }
@@ -170,11 +174,13 @@ pub mod gesture {
     pub const DOUBLE_CHOP: i32 = 1;
 }
 
-const SENSORS: [Info; 16] = [
+const SENSORS: [Info; 18] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
     Info { sensor_type: sensor::PROXIMITY, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
+    Info { sensor_type: sensor::MAGNETIC_FIELD, gain: GAIN, name: b"st480ms", vendor: b"senodia" },
+    Info { sensor_type: sensor::MAGNETIC_FIELD_UNCALIBRATED, gain: GAIN, name: b"st480ms", vendor: b"senodia" },
     Info { sensor_type: sensor::ACCELEROMETER_UNCALIBRATED, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE_UNCALIBRATED, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     virt(sensor::GRAVITY, GAIN),

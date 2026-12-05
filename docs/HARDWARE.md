@@ -153,16 +153,22 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   drivers), big-endian. The light control comes up as `0x05`, an integration
   too long for a reading; `0x39` gives about 1.15 lux per count against
   MediaTek's firmware in the same light. **tested**
-- **ST480** answers its address but neither the MLX90393-style commands that
-  Senodia's Android ST480 driver uses (`0x80`, `0xf0`, `0x60…`, `0x3e`, `0x4e`)
-  nor plain register reads give data: its registers read zero except
-  `0x0a`–`0x0b` (`98 ba`) and `0x14`–`0x15` (`e1 b5`). With MLX90393 framing
-  (command, repeated start, status byte): exit (`0x80`) always answers `0xc5`
-  (burst and wake-on-change set, reset, one byte); read-register (`0x50`,
-  address << 2) answers status `0x08` and zero data; start-burst (`0x1e`) and
-  single-measurement (`0x3e`) answer 0, and read-measurement (`0x4e`) zeros.
-  MediaTek's firmware calls it "st480ms", mentions a "DOEEX" virtual gyroscope,
-  and reads it; its protocol is still to be found. **open**
+- **ST480** ("st480ms" in MediaTek's firmware): plain register access, not
+  the MLX90393-style commands of Senodia's Android driver. ID `98 ba` at
+  `0x0a`; writing `1` to `0x10` starts one measurement, writing `0` to `0x31`
+  stops; status at `0x00` (`0x08` while measuring, bit 0 once a result is
+  ready, about 10 ms later); data from `0x01`: X, Y, Z as signed 16-bit
+  little-endian, then a fourth word (probably temperature). Scale 0.15 uT per
+  count on **all three** axes: the ST480M datasheet gives 400 counts per gauss
+  on Z, but with the phone turned through every orientation Z only fits the
+  same field as X and Y (about 59 uT here) at 0.15. Android's axes are (chip
+  y, -chip x, -chip z): the mapping that keeps the angle between field and
+  gravity constant (163°, a 73° dip), and MediaTek's driver negates Z too.
+  Hard-iron offsets on this phone are small (under 15 uT). **tested**
+- MediaTek's driver lives in a code region (`0xb4000`-`0xd3000`, its MPU table's
+  fourth entry) that sits **one byte off** in the image: disassemble it from an
+  odd address. It reads its board settings (`bus_id`, `slave_addr`,
+  `direction`) through calls into DRAM-resident code. **seen**
 - Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
 
 ## Booting

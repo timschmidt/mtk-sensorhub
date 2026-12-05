@@ -101,6 +101,7 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
 
     spawner.spawn(sensors::imu::run().unwrap());
     spawner.spawn(sensors::light::run().unwrap());
+    spawner.spawn(sensors::magnetic::run().unwrap());
     spawner.spawn(status().unwrap());
 
     loop {

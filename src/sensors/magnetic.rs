@@ -1,0 +1,112 @@
+//! The magnetic field for the kernel, from the ST480: one measurement per
+//! period (the chip sleeps between them), calibrated and uncalibrated.
+//!
+//! Calibration is the hard-iron offset only, estimated as the middle of the
+//! range seen on each axis once every axis has swept a range typical of the
+//! Earth's field; until then the offset is zero.
+
+use embassy_futures::select::select;
+use embassy_time::{Duration, Timer};
+
+use super::st480;
+use crate::hub::{self, action, group, sensor};
+use crate::{clock, i2c, log};
+
+/// The sweep, in nT, an axis must have seen before its offset is trusted: most
+/// of the Earth's field (25-65 uT) each way.
+const SWEEP_NT: i32 = 60_000;
+/// Measurement time: the chip reports busy at 5 ms and ready at 10.
+const MEASURE_MS: u64 = 10;
+
+struct HardIron {
+    min: [i32; 3],
+    max: [i32; 3],
+}
+
+impl HardIron {
+    const fn new() -> Self {
+        Self { min: [i32::MAX; 3], max: [i32::MIN; 3] }
+    }
+
+    fn update(&mut self, v: [i32; 3]) {
+        for i in 0..3 {
+            self.min[i] = self.min[i].min(v[i]);
+            self.max[i] = self.max[i].max(v[i]);
+        }
+    }
+
+    fn offset(&self) -> [i32; 3] {
+        let swept = (0..3).all(|i| self.max[i].saturating_sub(self.min[i]) >= SWEEP_NT);
+        if !swept {
+            return [0; 3];
+        }
+        core::array::from_fn(|i| (self.min[i] / 2) + (self.max[i] / 2))
+    }
+}
+
+#[embassy_executor::task]
+pub async fn run() {
+    use core::sync::atomic::Ordering;
+    while !clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
+        Timer::after_millis(100).await;
+    }
+    let mut bus = i2c::I2c::new(0);
+    match st480::id(&mut bus) {
+        Ok(st480::ID) => {}
+        other => {
+            log!(41, 0, "st480 missing {:x?}", other.ok());
+            return;
+        }
+    }
+    let _ = st480::stop(&mut bus);
+    let mut hard_iron = HardIron::new();
+    loop {
+        for kind in [sensor::MAGNETIC_FIELD, sensor::MAGNETIC_FIELD_UNCALIBRATED] {
+            if hub::take_flush(kind) {
+                hub::send_data(kind, action::FLUSH, hub::now_ns(), [0; 6]).await;
+            }
+        }
+        let (calibrated, uncalibrated) =
+            (hub::period(sensor::MAGNETIC_FIELD), hub::period(sensor::MAGNETIC_FIELD_UNCALIBRATED));
+        let period = match (calibrated, uncalibrated) {
+            (0, 0) => {
+                hub::CHANGED[group::MAGNETIC].wait().await;
+                continue;
+            }
+            (0, p) | (p, 0) => p,
+            (a, b) => a.min(b),
+        }
+        // The chip's fastest useful rate: a measurement takes 10 ms.
+        .max(20_000_000);
+        if st480::start(&mut bus).is_err() {
+            log!(41, 1, "st480 start failed");
+        }
+        Timer::after_millis(MEASURE_MS).await;
+        let now = hub::now_ns();
+        match st480::read(&mut bus) {
+            Ok((status, counts)) if status & st480::STATUS_READY != 0 => {
+                let field = st480::to_android(core::array::from_fn(|i| i32::from(counts[i]) * st480::NT_PER_COUNT[i]));
+                hard_iron.update(field);
+                let bias = hard_iron.offset();
+                let corrected: [i32; 3] = core::array::from_fn(|i| field[i] - bias[i]);
+                // nT is uT times 1000, the hub's gain.
+                if calibrated != 0 {
+                    hub::send_data(sensor::MAGNETIC_FIELD, action::DATA, now, [corrected[0], corrected[1], corrected[2], 0, 0, 0]).await;
+                }
+                if uncalibrated != 0 {
+                    hub::send_data(
+                        sensor::MAGNETIC_FIELD_UNCALIBRATED,
+                        action::DATA,
+                        now,
+                        [field[0], field[1], field[2], bias[0], bias[1], bias[2]],
+                    )
+                    .await;
+                }
+            }
+            Ok((status, _)) => log!(41, 2, "st480 not ready {:x}", status),
+            Err(_) => log!(41, 3, "st480 read failed"),
+        }
+        let rest = Duration::from_nanos(u64::from(period)).checked_sub(Duration::from_millis(MEASURE_MS)).unwrap_or_default();
+        select(Timer::after(rest), hub::CHANGED[group::MAGNETIC].wait()).await;
+    }
+}
