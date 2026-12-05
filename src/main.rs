@@ -53,6 +53,10 @@ unsafe impl critical_section::Impl for CriticalSection {
 extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32) {
     if mcause & 0x8000_0000 != 0 && mcause & 0x1f == 11 {
         irq::dispatch();
+    } else if mcause & 0x8000_0000 != 0 {
+        // Other interrupt causes (waking from deep sleep raises one): count them.
+        debug::OTHER_INTERRUPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        debug::LAST_OTHER_CAUSE.store(mcause, core::sync::atomic::Ordering::Relaxed);
     } else {
         debug::fault(mcause, mepc, mtval);
     }
@@ -110,7 +114,7 @@ async fn status() {
     loop {
         embassy_time::Timer::after_secs(20).await;
         let (synced, rings, sent, refused) = hub::status();
-        log!(9, 0, "irq {:x} {:x} {:x} vic {:x}", irq::pending(0), irq::pending(1), irq::pending(2), csr_read!(regs::csr::VIC_MIPEND_G0));
+        log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));
         log!(
             9,
             sent,

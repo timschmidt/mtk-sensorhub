@@ -305,6 +305,14 @@ first suspect). Initialising the CSRs MediaTek's loader initialises (`0x7e0` = 3
 `0x7e1`-`0x7e6` and `0x8f0`-`0x8fb` = 0, `mstatus` bits 23 and 25) as well makes
 the clock switch's busy-wait on the 32 kHz timer never end. **open**
 
+With the vector table 4 KB aligned (MediaTek's is at `0x1000`; the fault at
+`0x10` matches a base of `mtvec` with its low 12 bits cleared plus 4 × cause 4)
+and the caches on, bit 7 no longer faults at once: the SCP keeps running and
+waking on its timer, but still never enters hardware sleep (residency 0 %), the
+clock controller's interrupt (42) never fires, and once it faulted at `0x69` and
+once re-entered start-up without clearing `.bss`. Entering MediaTek's sleep
+needs something not found yet, probably a handshake with the power manager.
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,

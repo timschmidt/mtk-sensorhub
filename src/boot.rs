@@ -94,7 +94,9 @@ _park:
 
     /* The vector table: every cause goes to the one handler. */
     .section .text.trap, "ax"
-    .balign 256
+    /* 4 KB aligned: waking from clock-gated sleep takes the vector base as
+     * mtvec with its low 12 bits cleared. MediaTek's table is at 0x1000. */
+    .balign 4096
     .globl _vectors
 _vectors:
     .option push

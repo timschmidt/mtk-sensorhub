@@ -17,6 +17,10 @@ use crate::regs::core0;
 const STAGE: crate::regs::Reg = core0::gpr(6);
 const DETAIL: crate::regs::Reg = core0::gpr(7);
 
+/// Interrupts other than the external one, and the last one's cause.
+pub static OTHER_INTERRUPTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static LAST_OTHER_CAUSE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// Record how far start-up has got: `0x5ca1_00nn`.
 pub fn stage(n: u8) {
     STAGE.write(0x5ca1_0000 | u32::from(n));
