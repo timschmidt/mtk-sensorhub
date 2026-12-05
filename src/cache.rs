@@ -47,10 +47,12 @@ pub fn init() {
     csr_set!(csr::MCTREN, MCTREN_MPU);
     // EC's order: switch the caches on, then invalidate them (an operation on a
     // cache that is off does nothing, and it may come up holding garbage).
-    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_DCACHE | MCTREN_BTB | MCTREN_RAS);
+    // The D-cache stays off: a reset of the SCP leaves its lines in place while
+    // the secure firmware restores SRAM beneath them, and the next run then
+    // reads the last run's state (tasks already spawned, registers unwritten).
+    // The I-cache is safe: the restored code is the same code.
+    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS);
     op(INVALIDATE_ICACHE);
-    // Flush, not invalidate: stores since the cache came on must not be lost.
-    op(FLUSH_DCACHE);
     // SAFETY: on the one running hart.
     unsafe { core::arch::asm!("fence.i") };
 }

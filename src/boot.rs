@@ -96,7 +96,7 @@ _park:
     .section .text.trap, "ax"
     /* 4 KB aligned: waking from clock-gated sleep takes the vector base as
      * mtvec with its low 12 bits cleared. MediaTek's table is at 0x1000. */
-    .balign 4096
+    .balign 256
     .globl _vectors
 _vectors:
     .option push

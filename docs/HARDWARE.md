@@ -326,6 +326,14 @@ the caches must be switched on before they are invalidated, and the D-cache then
 **flushed** (op `0x1c`), not invalidated (`0x18`): invalidation drops the stores
 made since it came on, the stack among them. **tested**
 
+But the D-cache is **left off**: a reset of the SCP by the kernel does not clear
+`MCTREN`, so the caches stay on with the last run's lines while the secure
+firmware restores SRAM beneath them, and the new run reads stale state (a task
+already spawned, register writes that never reach the hardware). Discarding the
+caches at the start of the loader did not help either (the run then never got
+past the clock switch). The I-cache, BTB and return stack are on: the restored
+code is the same code. **tested**
+
 ### Watchdog
 
 `0x7003_0034` reads `0x0800_0000` at start, not EC's layout (enable in bit 31,
