@@ -334,6 +334,14 @@ caches at the start of the loader did not help either (the run then never got
 past the clock switch). The I-cache, BTB and return stack are on: the restored
 code is the same code. **tested**
 
+**Neither a reset of the SCP nor a reboot of the phone clears `MCTREN`**: the
+caches keep their lines, even from the previously flashed firmware. Our loader
+therefore switches the caches off and discards them as its very first action;
+its code must stay the same from build to build, since until then the core may
+run cached copies of it. After flashing a different firmware (MediaTek's
+included), the first boot may still run stale cached code and fail: reboot
+once more. **tested**
+
 ### Watchdog
 
 `0x7003_0034` reads `0x0800_0000` at start, not EC's layout (enable in bit 31,

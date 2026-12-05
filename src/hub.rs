@@ -115,6 +115,12 @@ static TIMESYNC: Mutex<RefCell<Option<TimeSync>>> = Mutex::new(RefCell::new(None
 /// off; and whether it asked for a flush.
 pub static PERIOD_NS: [AtomicU32; sensor::COUNT] = [const { AtomicU32::new(0) }; sensor::COUNT];
 pub static FLUSH: [AtomicBool; sensor::COUNT] = [const { AtomicBool::new(false) }; sensor::COUNT];
+/// The longest each sensor's data may wait before the kernel hears of it, in
+/// ns (batching): 0 for at once.
+pub static LATENCY_NS: [AtomicU32; sensor::COUNT] = [const { AtomicU32::new(0) }; sensor::COUNT];
+/// When the oldest unannounced item was written, in our ns, or 0.
+static PENDING_SINCE: AtomicU32 = AtomicU32::new(0);
+static PENDING_WP: AtomicU32 = AtomicU32::new(u32::MAX);
 
 pub fn period(sensor_type: u8) -> u32 {
     PERIOD_NS[usize::from(sensor_type)].load(Ordering::Relaxed)
@@ -285,7 +291,28 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
     };
     let _ = wp;
     SENT.fetch_add(1, Ordering::Relaxed);
-    let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
+    // Batching: hold the notification while every item waiting may wait.
+    let our_now = now_ns();
+    let latency = LATENCY_NS[usize::from(sensor_type)].load(Ordering::Relaxed);
+    if latency > 0 && action == action::DATA {
+        let since = PENDING_SINCE.load(Ordering::Relaxed);
+        let since = if since == 0 {
+            PENDING_SINCE.store((our_now / 1000) as u32 | 1, Ordering::Relaxed);
+            (our_now / 1000) as u32
+        } else {
+            since
+        };
+        let waited_ns = u64::from((our_now / 1000) as u32).wrapping_sub(u64::from(since)) * 1000;
+        let full = ring.size() > 0 && fill(&ring, wp) * 5 > ring.size() * 4;
+        if waited_ns < u64::from(latency) && !full {
+            PENDING_WP.store(wp, Ordering::Relaxed);
+            SENT.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+    }
+    PENDING_SINCE.store(0, Ordering::Relaxed);
+    PENDING_WP.store(u32::MAX, Ordering::Relaxed);
+    let (now, counter) = host_time(our_now).unwrap_or((0, 0));
     static SHOWN: AtomicU32 = AtomicU32::new(0);
     if SHOWN.fetch_add(1, Ordering::Relaxed) % 50 == 0 {
         log!(26, 0, "N{} {} {}", now / 1000, counter / 13, timestamp / 1000);
@@ -297,6 +324,28 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
     )
     .await;
     true
+}
+
+/// Announce items held back for batching, if any.
+async fn announce_pending(sensor_type: u8) {
+    let wp = PENDING_WP.swap(u32::MAX, Ordering::Relaxed);
+    if wp == u32::MAX {
+        return;
+    }
+    PENDING_SINCE.store(0, Ordering::Relaxed);
+    let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
+    send_notify(
+        sensor_type,
+        notify::DATA,
+        [wp, now as u32, (now >> 32) as u32, counter as u32, (counter >> 32) as u32],
+    )
+    .await;
+}
+
+/// Bytes written but not yet read by the kernel.
+fn fill(ring: &Ring, wp: u32) -> u32 {
+    let (rp, size) = (ring.read_position(), ring.size());
+    (wp + size - rp) % size
 }
 
 fn word_at(data: &[u8], offset: usize) -> u32 {
@@ -373,6 +422,12 @@ async fn control(message: &Message) {
                     flush.store(true, Ordering::Relaxed);
                 } else {
                     rate.store(period, Ordering::Relaxed);
+                    let latency = if command == ctrl::ENABLE { i64_at(data, 8).clamp(0, 10_000_000_000) } else { 0 };
+                    // u32 ns: up to about 4 s of batching.
+                    LATENCY_NS[usize::from(sensor_type)].store(latency.min(u32::MAX as i64) as u32, Ordering::Relaxed);
+                }
+                if command != ctrl::ENABLE {
+                    announce_pending(sensor_type).await;
                 }
                 log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
                 CHANGED[group_of(sensor_type)].signal(());

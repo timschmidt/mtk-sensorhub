@@ -51,8 +51,8 @@ pub fn init() {
     // the secure firmware restores SRAM beneath them, and the next run then
     // reads the last run's state (tasks already spawned, registers unwritten).
     // The I-cache is safe: the restored code is the same code.
-    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS);
     op(INVALIDATE_ICACHE);
+    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS);
     // SAFETY: on the one running hart.
     unsafe { core::arch::asm!("fence.i") };
 }

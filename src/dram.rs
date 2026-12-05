@@ -43,6 +43,10 @@ impl Ring {
         Ring { base: map(pa) }
     }
 
+    pub fn read_position(&self) -> u32 {
+        self.rp()
+    }
+
     fn rp(&self) -> u32 {
         read32(self.base)
     }

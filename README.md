@@ -51,7 +51,8 @@ tools/image.sh STOCK-scp_a.img scp_a.img
 
 builds the firmware and puts it in a copy of a stock `scp_a` partition image (read
 from your own phone), in place of MediaTek's SRAM image. Write `scp_a.img` to the
-phone's `scp_a` partition and restart. The bootloader checks the image's
+phone's `scp_a` partition and restart; if the sensors do not come up, restart
+once more (the hub's caches survive a reboot, see docs/HARDWARE.md). The bootloader checks the image's
 signature only on a locked phone. To go back, write the stock image again; a
 firmware that does not start leaves the phone usable, without sensors.
 

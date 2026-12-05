@@ -27,6 +27,16 @@ region_info:
 
     .section .loader.text, "ax"
 _loader:
+    /* First of all: caches off, then discarded. Neither a reset of the SCP nor
+     * a reboot of the phone clears MCTREN, so the caches may still hold the last
+     * run's lines, or the last firmware's code. */
+    li t0, 0x3
+    csrc 0x7c0, t0
+    li t0, 0x18             /* invalidate the D-cache */
+    .word (5 << 15) | 0x400f
+    li t0, 0x08             /* invalidate the I-cache */
+    .word (5 << 15) | 0x400f
+    fence.i
     /* MediaTek's loader sets bits 0 and 4 of its CSR 0xbd0 first thing; without
      * them the SCP never enters hardware sleep on `wfi`. */
     csrsi 0xbd0, 0x11
