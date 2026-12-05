@@ -12,6 +12,7 @@ mod ipi;
 mod irq;
 mod power;
 mod regs;
+mod sensors;
 mod spi;
 mod system;
 mod time;
@@ -96,15 +97,29 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
 }
 
 
-/// Bring-up: is the SH5001 on SPI1? Its chip ID (register 0x1f) reads 0xa1.
+/// Bring-up: read the SH5001 as it stands, then configured.
 #[embassy_executor::task]
 async fn probe_sensors() {
+    use sensors::sh5001::Sh5001;
     embassy_time::Timer::after_secs(3).await;
-    let start = time::ticks();
-    let selected = clock::spi_from_oscillator();
-    let mut spi = spi::Spi::new(1, spi::Mode::Three, 32);
-    let mut buf = [0x80 | 0x1f, 0, 0];
-    let result = spi.transfer(&mut buf);
-    let took = time::ticks().wrapping_sub(start);
-    log!(10, u32::from(buf[1]), "spi1 id {:x} {:x} {:?} sel {} {}", buf[1], buf[2], result.is_ok(), selected, took);
+    clock::spi_from_oscillator();
+    let mut imu = Sh5001::new();
+    let id = imu.id().unwrap_or(0);
+    let conf = imu.config().unwrap_or_default();
+    log!(10, u32::from(id), "sh5001 {:x} conf {:x?}", id, conf);
+    for round in 0..2 {
+        if round == 1 {
+            let ok = imu.configure().is_ok();
+            embassy_time::Timer::after_millis(100).await;
+            let conf = imu.config().unwrap_or_default();
+            log!(10, u32::from(ok), "configured {:x?}", conf);
+        }
+        for _ in 0..3 {
+            if let Ok(s) = imu.sample() {
+                log!(11, round, "a {} {} {}", s.acc[0], s.acc[1], s.acc[2]);
+                log!(11, round, "g {} {} {}", s.gyro[0], s.gyro[1], s.gyro[2]);
+            }
+            embassy_time::Timer::after_millis(200).await;
+        }
+    }
 }

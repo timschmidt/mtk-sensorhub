@@ -121,6 +121,11 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   mode, polled, works. **tested**
 - **SH5001** (accelerometer and gyroscope) is on SPI1: register `0x1f` reads
   `0xa1` with the read bit (`0x80`) set, in SPI mode 0 or 3. **tested**
+- Reading 12 bytes from register 0 gives accelerometer then gyroscope, x, y, z,
+  16-bit little-endian. Configured as Senodia's reference driver does (125 Hz,
+  ±16 g, ±2000 °/s, filters on), the phone lying still reads about 2048 counts
+  of gravity (1 g). Without Senodia's analog reset sequence the gyroscope shows
+  a bias of several degrees per second. **tested**
 - The magnetometer and the light and proximity sensor are presumably on I2C0.
   **guess**
 - Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
