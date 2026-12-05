@@ -160,9 +160,14 @@ unsafe impl Sync for Memory {}
 #[unsafe(link_section = ".mbox")]
 static MEMORY: Memory = Memory(UnsafeCell::new([[0; mbox::BYTES / 4]; mbox::COUNT]));
 
+/// The words of a mailbox the application processor can reach: its window is
+/// 128 bytes, repeated over the 256 the kernel lays pins out in, so word `n`
+/// and word `n + 32` are the same word.
+const VISIBLE_WORDS: usize = 32;
+
 fn slot(m: usize, word: usize) -> *mut u32 {
     // SAFETY: in bounds; callers keep to the pins' ownership.
-    unsafe { (MEMORY.0.get() as *mut u32).add(m * mbox::BYTES / 4 + word) }
+    unsafe { (MEMORY.0.get() as *mut u32).add(m * mbox::BYTES / 4 + word % VISIBLE_WORDS) }
 }
 
 #[derive(Debug)]
@@ -198,6 +203,9 @@ pub struct Message {
     pub id: u8,
     pub words: [u32; 16],
     pub len: usize,
+    /// When it arrived, in our nanoseconds: taken in the interrupt, since the
+    /// task that handles it may get to it much later.
+    pub received_ns: u64,
 }
 
 /// Messages from the kernel, in order of arrival.
@@ -212,7 +220,7 @@ fn receive(m: usize) {
         if pending & (1 << pin.bit) == 0 {
             continue;
         }
-        let mut message = Message { id: entry.id, words: [0; 16], len: pin.words };
+        let mut message = Message { id: entry.id, words: [0; 16], len: pin.words, received_ns: crate::hub::now_ns() };
         for i in 0..pin.words {
             // SAFETY: the pin is ours until we clear it.
             message.words[i] = unsafe { slot(m, pin.word + i).read_volatile() };

@@ -300,7 +300,7 @@ async fn control(message: &Message) {
             ctrl::TIMESYNC => {
                 let host_counter = i64_at(data, 8) as u64;
                 let host_ns = i64_at(data, 0) as u64;
-                let our_ns = now_ns();
+                let our_ns = message.received_ns;
                 let rate_ppm = critical_section::with(|cs| {
                     let mut sync = TIMESYNC.borrow_ref_mut(cs);
                     let rate_ppm = match sync.as_ref() {
