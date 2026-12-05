@@ -338,7 +338,22 @@ it, `0x9960`), the SCP does reach its sleep clock for a few samples, then takes
 an illegal instruction at `0x10` again; adding MediaTek's loader CSR set-up
 changes nothing. One such run also hung Linux on the application processor
 (USB networking stopped answering) until the phone was restarted by hand, so
-experiments with bit 7 need someone at the phone. **open**
+experiments with bit 7 need someone at the phone.
+
+Instrumented (interrupts are masked across our `wfi`, so after a normal wake
+the core runs the code after it, which counted wakes and compared `mtvec`,
+`mstatus`, `mie` and `MCTREN` with their values before the sleep): with bit 7
+the core **never** returns to the instruction after `wfi`. Zero wakes are
+counted before it faults at `0x10`, wherever the vector table is (`0x100` or
+`0x1000`, vectored or not). So waking from clock-gated sleep does not resume
+execution; it enters at a fixed low address. That looks like a reset or
+non-maskable-interrupt vector, which MediaTek's firmware must point somewhere,
+or recover from. Copying MediaTek's trap entry and exit (clearing CSR `0xbd0`
+bit 0 on entry, setting it before `mret`) did not change this. MediaTek's code
+writes few other unexplained CSRs: `0x7c2` = 0 after a `fence.i` in its idle
+path (`0x444e`), `0x7c5` = 0 (`0x16e2`), `0xbc0` = 3 at start-up next to the
+counter resets (`0x24412`), and `0xbd3`/`0xbd4`, which look like an indirect
+register window (`0x22136`). **open**
 
 ### Caches and the MPU
 
