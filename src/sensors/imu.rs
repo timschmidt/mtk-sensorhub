@@ -13,7 +13,7 @@ use crate::hub::{self, GAIN, QUATERNION_GAIN, action, sensor};
 use crate::{clock, log};
 
 /// Sensors sampled continuously at their rate.
-const CONTINUOUS: [u8; 7] = [
+const CONTINUOUS: [u8; 10] = [
     sensor::ACCELEROMETER,
     sensor::GYROSCOPE,
     sensor::ACCELEROMETER_UNCALIBRATED,
@@ -21,7 +21,12 @@ const CONTINUOUS: [u8; 7] = [
     sensor::GRAVITY,
     sensor::LINEAR_ACCELERATION,
     sensor::GAME_ROTATION_VECTOR,
+    sensor::ROTATION_VECTOR,
+    sensor::GEOMAGNETIC_ROTATION_VECTOR,
+    sensor::ORIENTATION,
 ];
+/// How old a magnetometer reading may be and still steer the heading.
+const FIELD_MAX_AGE_NS: u64 = 250_000_000;
 /// Sensors that report events; they need the IMU at 50 Hz.
 const EVENTS: [u8; 7] = [
     sensor::WAKE_GESTURE,
@@ -63,6 +68,9 @@ pub async fn run() {
         log!(30, 1, "sh5001 configure failed");
     }
     let (mut attitude, mut bias, mut steps, mut motion) = (Attitude::new(), Bias::new(), Steps::new(), Motion::new());
+    // With the magnetic field: the rotation vector and orientation.
+    let mut compass = Attitude::new();
+    let mut compass_aligned = false;
     let mut orientation = 0u8;
     let mut chop = Chop::new();
     let mut reported_steps = u32::MAX;
@@ -104,8 +112,23 @@ pub async fn run() {
         let gyro = bias.correct(raw_gyro);
         if restarted {
             attitude.align(acc);
+            compass_aligned = false;
         } else {
             attitude.update(gyro, acc, dt);
+        }
+        let field = super::magnetic::latest(now, FIELD_MAX_AGE_NS);
+        let wants_compass = on(sensor::ROTATION_VECTOR) || on(sensor::ORIENTATION);
+        if wants_compass {
+            match (compass_aligned, field) {
+                (false, Some(f)) => {
+                    compass.align_with_field(acc, f);
+                    compass_aligned = true;
+                }
+                (false, None) => {}
+                (true, f) => compass.update_with_field(gyro, acc, f, dt),
+            }
+        } else {
+            compass_aligned = false;
         }
         let gravity = attitude.gravity();
         let linear = [acc[0] - gravity[0], acc[1] - gravity[1], acc[2] - gravity[2]];
@@ -138,6 +161,22 @@ pub async fn run() {
             // Android's order: x, y, z, w.
             let q = attitude.q.map(|c| (c * QUATERNION_GAIN as f32) as i32);
             send(sensor::GAME_ROTATION_VECTOR, now, [q[1], q[2], q[3], q[0], 0, 0]).await;
+        }
+
+        if compass_aligned && on(sensor::ROTATION_VECTOR) {
+            let q = compass.q.map(|c| (c * QUATERNION_GAIN as f32) as i32);
+            // Android's order, then the heading accuracy (radians; unknown).
+            send(sensor::ROTATION_VECTOR, now, [q[1], q[2], q[3], q[0], -1, 0]).await;
+        }
+        if compass_aligned && on(sensor::ORIENTATION) {
+            let v = milli(fusion::azimuth_pitch_roll(compass.q));
+            send(sensor::ORIENTATION, now, [v[0], v[1], v[2], 0, 0, 0]).await;
+        }
+        if on(sensor::GEOMAGNETIC_ROTATION_VECTOR) {
+            if let Some(q) = field.and_then(|f| fusion::geomagnetic(acc, f)) {
+                let q = q.map(|c| (c * QUATERNION_GAIN as f32) as i32);
+                send(sensor::GEOMAGNETIC_ROTATION_VECTOR, now, [q[1], q[2], q[3], q[0], -1, 0]).await;
+            }
         }
 
         if restarted {

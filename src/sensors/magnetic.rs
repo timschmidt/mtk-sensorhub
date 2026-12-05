@@ -12,6 +12,17 @@ use super::st480;
 use crate::hub::{self, action, group, sensor};
 use crate::{clock, i2c, log};
 
+/// The latest calibrated field (nT, Android's axes) and when it was measured,
+/// for the virtual sensors the IMU task computes.
+pub static FIELD: critical_section::Mutex<core::cell::Cell<Option<([i32; 3], u64)>>> =
+    critical_section::Mutex::new(core::cell::Cell::new(None));
+
+/// The latest field, if measured in the last `max_age_ns`.
+pub fn latest(now_ns: u64, max_age_ns: u64) -> Option<[f32; 3]> {
+    let (field, at) = critical_section::with(|cs| FIELD.borrow(cs).get())?;
+    (now_ns.saturating_sub(at) <= max_age_ns).then(|| field.map(|c| c as f32))
+}
+
 /// The sweep, in nT, an axis must have seen before its offset is trusted: most
 /// of the Earth's field (25-65 uT) each way.
 const SWEEP_NT: i32 = 60_000;
@@ -68,13 +79,18 @@ pub async fn run() {
         }
         let (calibrated, uncalibrated) =
             (hub::period(sensor::MAGNETIC_FIELD), hub::period(sensor::MAGNETIC_FIELD_UNCALIBRATED));
-        let period = match (calibrated, uncalibrated) {
-            (0, 0) => {
+        let fused = [sensor::ROTATION_VECTOR, sensor::GEOMAGNETIC_ROTATION_VECTOR, sensor::ORIENTATION]
+            .iter()
+            .map(|t| hub::period(*t))
+            .filter(|p| *p != 0)
+            .min();
+        let period = match [calibrated, uncalibrated].into_iter().filter(|p| *p != 0).chain(fused).min() {
+            None => {
+                critical_section::with(|cs| FIELD.borrow(cs).set(None));
                 hub::CHANGED[group::MAGNETIC].wait().await;
                 continue;
             }
-            (0, p) | (p, 0) => p,
-            (a, b) => a.min(b),
+            Some(p) => p,
         }
         // The chip's fastest useful rate: a measurement takes 10 ms.
         .max(20_000_000);
@@ -89,6 +105,7 @@ pub async fn run() {
                 hard_iron.update(field);
                 let bias = hard_iron.offset();
                 let corrected: [i32; 3] = core::array::from_fn(|i| field[i] - bias[i]);
+                critical_section::with(|cs| FIELD.borrow(cs).set(Some((corrected, now))));
                 // nT is uT times 1000, the hub's gain.
                 if calibrated != 0 {
                     hub::send_data(sensor::MAGNETIC_FIELD, action::DATA, now, [corrected[0], corrected[1], corrected[2], 0, 0, 0]).await;

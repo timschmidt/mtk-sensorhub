@@ -3,7 +3,7 @@
 //! vector, gyroscope bias learned while still, steps, device orientation, and
 //! motion, stillness and significant motion.
 
-use libm::{fabsf, sqrtf};
+use libm::{asinf, atan2f, fabsf, sqrtf};
 
 const G: f32 = 9.806_65;
 
@@ -18,6 +18,9 @@ pub struct Attitude {
 impl Attitude {
     const KP: f32 = 1.0;
     const KI: f32 = 0.02;
+    /// How hard the field pulls the heading: slower than gravity, since
+    /// magnetic disturbances are common indoors.
+    const KM: f32 = 0.5;
 
     pub const fn new() -> Self {
         Attitude { q: [1.0, 0.0, 0.0, 0.0], integral: [0.0; 3] }
@@ -43,9 +46,40 @@ impl Attitude {
         [2.0 * (x * z - w * y), 2.0 * (w * x + y * z), w * w - x * x - y * y + z * z]
     }
 
+    /// Start from the attitude gravity and the magnetic field give.
+    pub fn align_with_field(&mut self, acc: [f32; 3], field: [f32; 3]) {
+        match geomagnetic(acc, field) {
+            Some(q) => {
+                self.q = q;
+                self.integral = [0.0; 3];
+            }
+            None => self.align(acc),
+        }
+    }
+
     /// One step: gyroscope in rad/s, accelerometer in m/s², `dt` in seconds.
     pub fn update(&mut self, gyro: [f32; 3], acc: [f32; 3], dt: f32) {
+        self.update_with_field(gyro, acc, None, dt);
+    }
+
+    /// One step, the magnetic field (any unit) pulling the heading towards
+    /// magnetic north; it does not touch the tilt.
+    pub fn update_with_field(&mut self, gyro: [f32; 3], acc: [f32; 3], field: Option<[f32; 3]>, dt: f32) {
         let mut g = gyro;
+        if let Some(m) = field.and_then(unit) {
+            // The field in the world, its horizontal part turned to north (y),
+            // back in the device: the error is the turn between it and `m`,
+            // about the vertical only.
+            let h = rotate(self.q, m);
+            let b = [0.0, sqrtf(h[0] * h[0] + h[1] * h[1]), h[2]];
+            let w = rotate_back(self.q, b);
+            let e = cross(m, w);
+            let up = self.down();
+            let along = dot(e, up);
+            for i in 0..3 {
+                g[i] += Self::KM * along * up[i];
+            }
+        }
         let norm = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
         if norm > 0.1 {
             let a = [acc[0] / norm, acc[1] / norm, acc[2] / norm];
@@ -71,6 +105,87 @@ impl Attitude {
     pub fn gravity(&self) -> [f32; 3] {
         self.down().map(|c| c * G)
     }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
+    let n = sqrtf(dot(v, v));
+    (n > 1e-6).then(|| v.map(|c| c / n))
+}
+
+/// The rotation matrix of a device-to-world quaternion, by rows.
+fn matrix(q: [f32; 4]) -> [[f32; 3]; 3] {
+    let [w, x, y, z] = q;
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+        [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+        [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+
+/// A device vector in the world.
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let r = matrix(q);
+    [dot(r[0], v), dot(r[1], v), dot(r[2], v)]
+}
+
+/// A world vector in the device.
+fn rotate_back(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let r = matrix(q);
+    core::array::from_fn(|i| r[0][i] * v[0] + r[1][i] * v[1] + r[2][i] * v[2])
+}
+
+/// The quaternion of a rotation matrix (rows: the world's axes in the device).
+fn from_matrix(r: [[f32; 3]; 3]) -> [f32; 4] {
+    let trace = r[0][0] + r[1][1] + r[2][2];
+    let q = if trace > 0.0 {
+        let s = sqrtf(trace + 1.0) * 2.0;
+        [0.25 * s, (r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s]
+    } else if r[0][0] > r[1][1] && r[0][0] > r[2][2] {
+        let s = sqrtf(1.0 + r[0][0] - r[1][1] - r[2][2]) * 2.0;
+        [(r[2][1] - r[1][2]) / s, 0.25 * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s]
+    } else if r[1][1] > r[2][2] {
+        let s = sqrtf(1.0 + r[1][1] - r[0][0] - r[2][2]) * 2.0;
+        [(r[0][2] - r[2][0]) / s, (r[0][1] + r[1][0]) / s, 0.25 * s, (r[1][2] + r[2][1]) / s]
+    } else {
+        let s = sqrtf(1.0 + r[2][2] - r[0][0] - r[1][1]) * 2.0;
+        [(r[1][0] - r[0][1]) / s, (r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25 * s]
+    };
+    // One hemisphere, as Android's rotation vectors keep w >= 0.
+    let q = if q[0] < 0.0 { q.map(|c| -c) } else { q };
+    let n = sqrtf(q.iter().map(|c| c * c).sum());
+    q.map(|c| c / n)
+}
+
+/// The attitude from gravity (the accelerometer at rest) and the magnetic
+/// field alone, as Android's `getRotationMatrix`: east is field × up, north is
+/// up × east. None when they are (nearly) parallel or missing.
+pub fn geomagnetic(acc: [f32; 3], field: [f32; 3]) -> Option<[f32; 4]> {
+    let up = unit(acc)?;
+    let east = unit(cross(field, up))?;
+    let north = cross(up, east);
+    Some(from_matrix([east, north, up]))
+}
+
+/// Android's orientation sensor from an attitude: azimuth (0-360, clockwise
+/// from magnetic north), pitch and roll, in degrees, as `getOrientation`.
+pub fn azimuth_pitch_roll(q: [f32; 4]) -> [f32; 3] {
+    let r = matrix(q);
+    let degrees = 180.0 / core::f32::consts::PI;
+    let mut azimuth = atan2f(r[0][1], r[1][1]) * degrees;
+    if azimuth < 0.0 {
+        azimuth += 360.0;
+    }
+    let pitch = asinf((-r[2][1]).clamp(-1.0, 1.0)) * degrees;
+    let roll = atan2f(-r[2][0], r[2][2]) * degrees;
+    [azimuth, pitch, roll]
 }
 
 /// Learns the gyroscope's bias while the phone lies still.

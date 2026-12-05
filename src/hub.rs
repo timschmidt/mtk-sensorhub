@@ -36,17 +36,20 @@ pub fn crc8(bytes: &[u8]) -> u8 {
 pub mod sensor {
     pub const ACCELEROMETER: u8 = 1;
     pub const MAGNETIC_FIELD: u8 = 2;
+    pub const ORIENTATION: u8 = 3;
     pub const GYROSCOPE: u8 = 4;
     pub const LIGHT: u8 = 5;
     pub const PROXIMITY: u8 = 8;
     pub const GRAVITY: u8 = 9;
     pub const LINEAR_ACCELERATION: u8 = 10;
+    pub const ROTATION_VECTOR: u8 = 11;
     pub const MAGNETIC_FIELD_UNCALIBRATED: u8 = 14;
     pub const GAME_ROTATION_VECTOR: u8 = 15;
     pub const GYROSCOPE_UNCALIBRATED: u8 = 16;
     pub const SIGNIFICANT_MOTION: u8 = 17;
     pub const STEP_DETECTOR: u8 = 18;
     pub const STEP_COUNTER: u8 = 19;
+    pub const GEOMAGNETIC_ROTATION_VECTOR: u8 = 20;
     pub const WAKE_GESTURE: u8 = 23;
     pub const DEVICE_ORIENTATION: u8 = 27;
     pub const STATIONARY_DETECT: u8 = 29;
@@ -143,6 +146,12 @@ pub mod group {
 }
 pub static CHANGED: [Changed; group::COUNT] = [const { Changed::new() }; group::COUNT];
 
+/// Sensors computed from the IMU and the magnetometer together: both tasks
+/// hear of their changes.
+pub fn needs_magnetometer(sensor_type: u8) -> bool {
+    matches!(sensor_type, sensor::ROTATION_VECTOR | sensor::GEOMAGNETIC_ROTATION_VECTOR | sensor::ORIENTATION)
+}
+
 fn group_of(sensor_type: u8) -> usize {
     match sensor_type {
         sensor::LIGHT | sensor::PROXIMITY => group::LIGHT,
@@ -174,7 +183,7 @@ pub mod gesture {
     pub const DOUBLE_CHOP: i32 = 1;
 }
 
-const SENSORS: [Info; 18] = [
+const SENSORS: [Info; 21] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
@@ -186,6 +195,9 @@ const SENSORS: [Info; 18] = [
     virt(sensor::GRAVITY, GAIN),
     virt(sensor::LINEAR_ACCELERATION, GAIN),
     virt(sensor::GAME_ROTATION_VECTOR, QUATERNION_GAIN),
+    virt(sensor::ROTATION_VECTOR, QUATERNION_GAIN),
+    virt(sensor::GEOMAGNETIC_ROTATION_VECTOR, QUATERNION_GAIN),
+    virt(sensor::ORIENTATION, GAIN),
     virt(sensor::SIGNIFICANT_MOTION, 1),
     virt(sensor::STEP_DETECTOR, 1),
     virt(sensor::STEP_COUNTER, 1),
@@ -437,6 +449,9 @@ async fn control(message: &Message) {
                 }
                 log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
                 CHANGED[group_of(sensor_type)].signal(());
+                if needs_magnetometer(sensor_type) {
+                    CHANGED[group::MAGNETIC].signal(());
+                }
                 0
             }
             _ => {
