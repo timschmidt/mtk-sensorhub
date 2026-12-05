@@ -12,18 +12,24 @@ recognised on the hub so they work with the phone asleep.
 ## Where it stands
 
 It boots on the phone, in place of MediaTek's firmware, and the stock vendor
-kernel accepts it:
+kernel works with it:
 
 - start-up, the loader layout the bootloader insists on, interrupts, timers and
   Embassy's executor and time driver;
 - the mailboxes and the kernel's message layout, the "ready" and "awake"
-  handshakes, sleep control, the oscillator calibration and switching to the
-  hub's own low-power oscillator;
+  handshakes, sleep control, the oscillator calibration and clock scaling on
+  the hub's own low-power oscillator (250 and 330 MHz, as the kernel asks);
+- the SPI controllers, and the SH5001 accelerometer and gyroscope on SPI1;
+- the kernel's sensor protocol (MediaTek's "sensorhub 2.0"): its rings in shared
+  DRAM, the sensor list, enable, disable, flush, time synchronisation and data.
+  The accelerometer and gyroscope reach Linux's IIO devices through the vendor
+  `hf_manager` driver unchanged;
 - a log, through a kernel message that the kernel prints.
 
-Not yet: the sensor buses and drivers, the sensor protocol, power saving (the
-hub idles by running), voice wake-up and the other services. With this firmware
-the phone's sensors do not work yet.
+Not yet: the I2C bus and the magnetometer, light and proximity sensors; sensor
+fusion and the virtual sensors; the SH5001's FIFO and interrupts, batching, and
+gestures; power saving (the hub idles by running); voice wake-up and the other
+services MediaTek's firmware provides.
 
 What we know about the hardware, and how we know it, is in
 [docs/HARDWARE.md](docs/HARDWARE.md): none of it is documented by MediaTek.

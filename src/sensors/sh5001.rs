@@ -95,3 +95,14 @@ impl Sh5001 {
         Ok(v)
     }
 }
+
+/// Accelerometer counts to m/s² × 1000.
+pub fn acc_milli_si(counts: i16) -> i32 {
+    (i64::from(counts) * 9_806_650 / (i64::from(ACC_COUNTS_PER_G) * 1000)) as i32
+}
+
+/// Gyroscope counts to rad/s × 1000.
+pub fn gyro_milli_si(counts: i16) -> i32 {
+    // counts / 16.384 °/s × π/180 × 1000
+    (i64::from(counts) * 1_065_264 / 1_000_000) as i32
+}

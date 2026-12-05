@@ -7,7 +7,9 @@
 mod boot;
 mod clock;
 mod debug;
+mod dram;
 mod executor;
+mod hub;
 mod ipi;
 mod irq;
 mod power;
@@ -86,40 +88,14 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
         log!(2, previous[1], "last run faulted {:x} at {:x}", previous[0], previous[1]);
     }
 
-    spawner.spawn(probe_sensors().unwrap());
+    spawner.spawn(sensors::imu::run().unwrap());
 
     loop {
         let message = ipi::INBOX.receive().await;
-        if !system::handle(&message).await {
+        if !system::handle(&message).await && !hub::handle(&message).await {
             log!(3, message.id as u32, "rx{} {:x} {:x} {:x}", message.id, message.words[0], message.words[1], message.words[2]);
         }
     }
 }
 
 
-/// Bring-up: read the SH5001 as it stands, then configured.
-#[embassy_executor::task]
-async fn probe_sensors() {
-    use sensors::sh5001::Sh5001;
-    embassy_time::Timer::after_secs(3).await;
-    clock::spi_from_oscillator();
-    let mut imu = Sh5001::new();
-    let id = imu.id().unwrap_or(0);
-    let conf = imu.config().unwrap_or_default();
-    log!(10, u32::from(id), "sh5001 {:x} conf {:x?}", id, conf);
-    for round in 0..2 {
-        if round == 1 {
-            let ok = imu.configure().is_ok();
-            embassy_time::Timer::after_millis(100).await;
-            let conf = imu.config().unwrap_or_default();
-            log!(10, u32::from(ok), "configured {:x?}", conf);
-        }
-        for _ in 0..3 {
-            if let Ok(s) = imu.sample() {
-                log!(11, round, "a {} {} {}", s.acc[0], s.acc[1], s.acc[2]);
-                log!(11, round, "g {} {} {}", s.gyro[0], s.gyro[1], s.gyro[2]);
-            }
-            embassy_time::Timer::after_millis(200).await;
-        }
-    }
-}

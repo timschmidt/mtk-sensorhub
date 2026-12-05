@@ -1,0 +1,339 @@
+//! The kernel's sensor protocol (MediaTek's "sensorhub 2.0": `hf_manager` and
+//! `drivers/misc/mediatek/sensor/2.0/sensorhub` in the vendor kernel).
+//!
+//! - Control (message 29, 64 bytes): sequence, sensor type, command, length,
+//!   CRC-8 of those four, then data from byte 8. Answered on message 30 with
+//!   sequence, type, command, a signed result and their CRC-8.
+//! - Notifications (31 from the kernel, 32 to it, 28 bytes): sequence, type,
+//!   command, length, CRC-8, then five 32-bit values from byte 8.
+//! - Data, the sensor list and the rest travel in rings in shared DRAM, whose
+//!   addresses the kernel sends with the SHARE_MEMORY command; a notification
+//!   carries the ring's new write position.
+//!
+//! The CRC is Dallas/Maxim's CRC-8 (reflected 0x31), initial value 0.
+
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+
+use critical_section::Mutex;
+
+use crate::dram::Ring;
+use crate::ipi::{self, Message};
+use crate::log;
+
+pub fn crc8(bytes: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in bytes {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x8c } else { crc >> 1 };
+        }
+    }
+    crc
+}
+
+/// Sensor types (`hf_sensor_type.h`).
+pub mod sensor {
+    pub const ACCELEROMETER: u8 = 1;
+    pub const GYROSCOPE: u8 = 4;
+}
+
+mod ctrl {
+    pub const DISABLE: u8 = 0;
+    pub const ENABLE: u8 = 1;
+    pub const FLUSH: u8 = 2;
+    pub const TIMESYNC: u8 = 10;
+    pub const SHARE_MEMORY: u8 = 11;
+}
+
+mod notify {
+    pub const DATA: u8 = 0;
+    pub const READY: u8 = 4;
+    pub const LIST: u8 = 5;
+}
+
+/// Payload types of the rings (`share_memory.h`).
+mod payload {
+    pub const DATA: u8 = 0;
+    pub const LIST: u8 = 2;
+    pub const COUNT: usize = 6;
+}
+
+/// Actions of a data item (`hf_sensor_io.h`).
+pub mod action {
+    pub const DATA: u8 = 0;
+    pub const FLUSH: u8 = 1;
+}
+
+/// Ring addresses, by payload type.
+static RINGS: Mutex<RefCell<[u32; payload::COUNT]>> = Mutex::new(RefCell::new([0; payload::COUNT]));
+static SEQUENCE: AtomicU8 = AtomicU8::new(0);
+
+/// The kernel's clock against ours: its boot time and counter at our tick.
+struct TimeSync {
+    our_ns: u64,
+    host_ns: u64,
+    host_counter: u64,
+    /// Kernel nanoseconds per million of ours, from the last two syncs: our
+    /// 32 kHz clock is not quite 32768 Hz.
+    rate_ppm: u64,
+}
+
+/// Until measured. Measured on the Jelly Star: 1 000 000 ± 2.
+const DEFAULT_RATE_PPM: u64 = 1_000_000;
+
+/// Our time `ns` as the kernel's boot time, and its counter then; None before
+/// the kernel has sent its time. We report all times this way, so the offset
+/// the kernel's clock filter works out is about zero.
+pub fn host_time(ns: u64) -> Option<(u64, u64)> {
+    critical_section::with(|cs| {
+        TIMESYNC.borrow_ref(cs).as_ref().map(|t| {
+            let elapsed = ns.saturating_sub(t.our_ns) * t.rate_ppm / 1_000_000;
+            (t.host_ns + elapsed, t.host_counter + elapsed * 13 / 1000)
+        })
+    })
+}
+static TIMESYNC: Mutex<RefCell<Option<TimeSync>>> = Mutex::new(RefCell::new(None));
+
+/// What the kernel wants of each sensor: sampling period in ns, 0 when off.
+pub static ACC_PERIOD_NS: AtomicU32 = AtomicU32::new(0);
+pub static GYRO_PERIOD_NS: AtomicU32 = AtomicU32::new(0);
+pub static FLUSH_ACC: AtomicBool = AtomicBool::new(false);
+pub static FLUSH_GYRO: AtomicBool = AtomicBool::new(false);
+/// Wakes the sampler when the configuration changes.
+pub static CHANGED: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// One entry of the sensor list (`struct share_mem_info`).
+struct Info {
+    sensor_type: u8,
+    gain: u32,
+    name: &'static [u8],
+    vendor: &'static [u8],
+}
+
+/// Values reach the kernel multiplied by the gain: m/s² and rad/s times 1000.
+pub const GAIN: u32 = 1000;
+
+const SENSORS: [Info; 2] = [
+    Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
+];
+
+pub fn now_ns() -> u64 {
+    embassy_time::Instant::now().as_ticks() * 1_000_000_000 / embassy_time::TICK_HZ
+}
+
+fn bytes_to_words<const N: usize>(bytes: &[u8]) -> [u32; N] {
+    let mut words = [0u32; N];
+    for (i, chunk) in bytes.chunks(4).take(N).enumerate() {
+        let mut w = [0u8; 4];
+        w[..chunk.len()].copy_from_slice(chunk);
+        words[i] = u32::from_le_bytes(w);
+    }
+    words
+}
+
+fn header(sequence: u8, sensor_type: u8, command: u8, length: u8) -> [u8; 8] {
+    let mut h = [sequence, sensor_type, command, length, 0, 0, 0, 0];
+    h[4] = crc8(&h[..4]);
+    h
+}
+
+/// Notify the kernel: five values.
+async fn send_notify(sensor_type: u8, command: u8, values: [u32; 5]) {
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let h = header(sequence, sensor_type, command, 4);
+    let mut words = [0u32; 7];
+    words[..2].copy_from_slice(&bytes_to_words::<2>(&h));
+    words[2..].copy_from_slice(&values);
+    ipi::send(ipi::id::SENSOR_NOTIFY_OUT, &words).await;
+}
+
+fn ring(kind: u8) -> Option<Ring> {
+    let pa = critical_section::with(|cs| RINGS.borrow_ref(cs)[kind as usize]);
+    (pa != 0).then(|| Ring::new(pa))
+}
+
+async fn send_list() {
+    let Some(mut ring) = ring(payload::LIST) else {
+        log!(20, 0, "list: no ring");
+        return;
+    };
+    ring.reset();
+    let mut wp = 0;
+    for info in SENSORS.iter() {
+        let mut bytes = [0u8; 40];
+        bytes[0] = info.sensor_type;
+        bytes[4..8].copy_from_slice(&info.gain.to_le_bytes());
+        bytes[8..8 + info.name.len()].copy_from_slice(info.name);
+        bytes[24..24 + info.vendor.len()].copy_from_slice(info.vendor);
+        match ring.push(&bytes_to_words::<10>(&bytes)) {
+            Some(p) => wp = p,
+            None => log!(20, ring.item_size(), "list ring refused {} {}", ring.size(), ring.item_size()),
+        }
+    }
+    send_notify(0, notify::LIST, [wp, 0, 0, 0, 0]).await;
+}
+
+/// A data item (`struct share_mem_data`, 36 bytes) into the data ring, and a
+/// notification with the write position and the time pair the kernel's
+/// clock filter wants.
+pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [i32; 6]) -> bool {
+    static REPORTED: AtomicU32 = AtomicU32::new(0);
+    let report = |why: u32, a: u32, b: u32| {
+        if REPORTED.fetch_or(1 << why, Ordering::Relaxed) & (1 << why) == 0 {
+            log!(24, why, "data path {} {:x} {:x}", why, a, b);
+        }
+    };
+    // Times in the kernel's terms; nothing can be timed before it sends its time.
+    let Some((timestamp, _)) = host_time(timestamp_ns) else {
+        report(3, 0, 0);
+        return false;
+    };
+    let Some(mut ring) = ring(payload::DATA) else {
+        report(0, 0, 0);
+        return false;
+    };
+    let mut words = [0u32; 9];
+    words[0] = u32::from(sensor_type) | u32::from(action) << 8 | 3 << 16;
+    words[1] = timestamp as u32;
+    words[2] = (timestamp >> 32) as u32;
+    for (i, v) in values.iter().enumerate() {
+        words[3 + i] = *v as u32;
+    }
+    let Some(wp) = ring.push(&words) else {
+        report(1, ring.size(), ring.item_size());
+        return false;
+    };
+    let _ = wp;
+    let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
+    send_notify(
+        sensor_type,
+        notify::DATA,
+        [wp, now as u32, (now >> 32) as u32, counter as u32, (counter >> 32) as u32],
+    )
+    .await;
+    true
+}
+
+fn word_at(data: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
+}
+
+fn i64_at(data: &[u8], offset: usize) -> i64 {
+    i64::from(word_at(data, offset)) | i64::from(word_at(data, offset + 4)) << 32
+}
+
+async fn control(message: &Message) {
+    let mut bytes = [0u8; 64];
+    for (i, w) in message.words[..message.len.min(16)].iter().enumerate() {
+        bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    let (sequence, sensor_type, command) = (bytes[0], bytes[1], bytes[2]);
+    let ok_crc = crc8(&bytes[..4]) == bytes[4];
+    let data = &bytes[8..];
+    let result: i8 = if !ok_crc {
+        log!(20, u32::from(command), "ctrl crc bad");
+        -1
+    } else {
+        match command {
+            ctrl::SHARE_MEMORY => {
+                // `struct sensor_comm_share_mem` is packed: a count, then 8-byte
+                // entries from byte 1, each a type and, at +4, an address.
+                let count = usize::from(data[0]).min(4);
+                for i in 0..count {
+                    let (kind, pa) = (data[1 + 8 * i], word_at(data, 5 + 8 * i));
+                    if usize::from(kind) < payload::COUNT {
+                        critical_section::with(|cs| RINGS.borrow_ref_mut(cs)[usize::from(kind)] = pa);
+                    }
+                    log!(21, pa, "ring {} at {:x}", kind, pa);
+                }
+                0
+            }
+            ctrl::TIMESYNC => {
+                let host_counter = i64_at(data, 8) as u64;
+                let host_ns = i64_at(data, 0) as u64;
+                let our_ns = now_ns();
+                let rate_ppm = critical_section::with(|cs| {
+                    let mut sync = TIMESYNC.borrow_ref_mut(cs);
+                    let rate_ppm = match sync.as_ref() {
+                        Some(last) if our_ns > last.our_ns + 100_000_000 && host_ns > last.host_ns => {
+                            (host_ns - last.host_ns) * 1_000_000 / (our_ns - last.our_ns)
+                        }
+                        Some(last) => last.rate_ppm,
+                        None => DEFAULT_RATE_PPM,
+                    };
+                    *sync = Some(TimeSync { our_ns, host_ns, host_counter, rate_ppm });
+                    rate_ppm
+                });
+                if rate_ppm.abs_diff(DEFAULT_RATE_PPM) > 100 {
+                    log!(25, rate_ppm as u32, "clock rate {} ppm", rate_ppm);
+                }
+                0
+            }
+            ctrl::ENABLE | ctrl::DISABLE | ctrl::FLUSH => {
+                let period = if command == ctrl::ENABLE {
+                    (i64_at(data, 0).clamp(1_000_000, 1_000_000_000)) as u32
+                } else {
+                    0
+                };
+                let (rate, flush) = match sensor_type {
+                    sensor::ACCELEROMETER => (&ACC_PERIOD_NS, &FLUSH_ACC),
+                    sensor::GYROSCOPE => (&GYRO_PERIOD_NS, &FLUSH_GYRO),
+                    _ => {
+                        log!(22, u32::from(sensor_type), "no sensor {} cmd {}", sensor_type, command);
+                        return ack(sequence, sensor_type, command, -1).await;
+                    }
+                };
+                if command == ctrl::FLUSH {
+                    flush.store(true, Ordering::Relaxed);
+                } else {
+                    rate.store(period, Ordering::Relaxed);
+                }
+                log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
+                CHANGED.signal(());
+                0
+            }
+            _ => {
+                log!(22, u32::from(command), "ctrl {} type {}", command, sensor_type);
+                0
+            }
+        }
+    };
+    ack(sequence, sensor_type, command, result).await;
+}
+
+async fn ack(sequence: u8, sensor_type: u8, command: u8, result: i8) {
+    let mut h = [sequence, sensor_type, command, result as u8, 0, 0, 0, 0];
+    h[4] = crc8(&h[..4]);
+    ipi::send(ipi::id::SENSOR_CTRL_OUT, &bytes_to_words::<2>(&h)).await;
+}
+
+async fn kernel_notify(message: &Message) {
+    let bytes: [u8; 8] = {
+        let mut b = [0u8; 8];
+        b[..4].copy_from_slice(&message.words[0].to_le_bytes());
+        b[4..].copy_from_slice(&message.words[1].to_le_bytes());
+        b
+    };
+    if crc8(&bytes[..4]) != bytes[4] {
+        log!(20, message.words[0], "notify crc bad");
+        return;
+    }
+    match bytes[2] {
+        notify::READY => send_notify(0, notify::READY, [0; 5]).await,
+        notify::LIST => send_list().await,
+        command => log!(23, u32::from(command), "notify {}", command),
+    }
+}
+
+/// Handle a sensor message; false if it is not one.
+pub async fn handle(message: &Message) -> bool {
+    match message.id {
+        ipi::id::SENSOR_CTRL_IN => control(message).await,
+        ipi::id::SENSOR_NOTIFY_IN => kernel_notify(message).await,
+        _ => return false,
+    }
+    true
+}
