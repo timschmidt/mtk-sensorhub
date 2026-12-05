@@ -60,9 +60,6 @@ extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32) {
 extern "C" fn rust_start() -> ! {
     let previous = debug::previous();
     let watchdog_found = watchdog::found();
-    // Waiting for interrupts on the oscillator still loses the core now and
-    // then; until sleep is understood, idle by running.
-    executor::set_idle(executor::Idle::Spin);
     debug::stage(1);
     irq::init();
     clock::init();

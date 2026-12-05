@@ -247,12 +247,15 @@ kernel gives up on the SCP and resets it. Asking for the system clock
 
 ### Waiting for interrupts
 
-On the system clock, `wfi` works. On ULPOSC2 at 250 MHz, it usually does too,
-but sometimes the SCP does not come back and the kernel resets it (type 0,
-"watchdog") tens of milliseconds later. Keeping the high clock on in `wfi`
-(`+0x6c` bits 0 and 4), and ChromiumOS EC's voltage-request and settle-time set-up
-(`+0x54` hardware mode, `+0x14`/`+0x18` settle 1, `+0x20` count 1), did not cure
-it. Until it is understood, the firmware idles by running. **open**
+The firmware idles with `wfi` and hardware sleep, as MediaTek's does. Read from
+the application processor while MediaTek's firmware runs, the clock control holds
+`+0x20` = 3 (sleep on `wfi` enabled, voltage-request count 1), no always-on bits
+in `+0x6c`, and values in registers we cannot name yet: `+0x10` = 8, `+0x28` = 4,
+`+0x60` = `0x40`, `+0x64` = 1, `+0x70` = `0x80`, `+0xa0` = 1, `+0xf0` and `+0xf4` =
+`0x2000_0001`. Written after the move to ULPOSC2, `wfi` holds: three minutes of
+sensor reads, no reset. Without them (sleep disabled, always-on bits set), the
+SCP on ULPOSC2 sometimes does not come back from `wfi`. Which of these matter,
+and what each does, is **open**; that the set works is **tested**.
 
 ### Watchdog
 

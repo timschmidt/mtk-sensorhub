@@ -19,17 +19,19 @@ kernel works with it:
 - the mailboxes and the kernel's message layout, the "ready" and "awake"
   handshakes, sleep control, the oscillator calibration and clock scaling on
   the hub's own low-power oscillator (250 and 330 MHz, as the kernel asks);
-- the SPI controllers, and the SH5001 accelerometer and gyroscope on SPI1;
+- the SPI and I2C controllers; the SH5001 accelerometer and gyroscope on SPI1,
+  the STK3A light and proximity sensor on I2C0;
 - the kernel's sensor protocol (MediaTek's "sensorhub 2.0"): its rings in shared
   DRAM, the sensor list, enable, disable, flush, time synchronisation and data.
   The accelerometer and gyroscope reach Linux's IIO devices through the vendor
   `hf_manager` driver unchanged;
 - a log, through a kernel message that the kernel prints.
 
-Not yet: the I2C bus and the magnetometer, light and proximity sensors; sensor
+Not yet: the ST480 magnetometer (it answers, but not yet with data); sensor
 fusion and the virtual sensors; the SH5001's FIFO and interrupts, batching, and
-gestures; power saving (the hub idles by running); voice wake-up and the other
-services MediaTek's firmware provides.
+gestures; voice wake-up and the other services MediaTek's firmware provides.
+Power: the hub sleeps between events with hardware sleep, set up as MediaTek's
+firmware does; how its consumption compares is not measured yet.
 
 What we know about the hardware, and how we know it, is in
 [docs/HARDWARE.md](docs/HARDWARE.md): none of it is documented by MediaTek.

@@ -102,6 +102,26 @@ pub fn init() {
     SLEEP_CTRL.modify(|v| (v & !(0x7f << 1)) | (1 << 1));
 }
 
+/// The clock control as MediaTek's firmware leaves it while running on ULPOSC2,
+/// read from the application processor: hardware sleep on `wfi` (+0x20 = 3),
+/// no always-on bits, and registers whose meaning is not known yet.
+fn sleep_like_mediatek() {
+    ON_CTRL.modify(|v| v & !(HIGH_AO | HIGH_CORE_AO));
+    SLEEP_CTRL.write(3);
+    for (offset, value) in [
+        (0x10, 0x8),
+        (0x28, 0x4),
+        (0x60, 0x40),
+        (0x64, 0x1),
+        (0x70, 0x80),
+        (0xa0, 0x1),
+        (0xf0, 0x2000_0001),
+        (0xf4, 0x2000_0001),
+    ] {
+        Reg(clk::BASE + offset).write(value);
+    }
+}
+
 /// Run the core at `mhz`; true if that is one of the operating points.
 pub fn set(mhz: u32) -> bool {
     let Some(point) = POINTS.iter().find(|p| p.mhz == mhz) else {
@@ -123,9 +143,8 @@ pub fn set(mhz: u32) -> bool {
             ULPOSC2_CON2.write(CON2);
             time::spin_micros(50);
             if ulposc2_on() {
-                // Until sleep is ours: keep the oscillator running through `wfi`.
-                ON_CTRL.modify(|v| v | HIGH_AO | HIGH_CORE_AO);
                 SW_SEL.write(SEL_ULPOSC2);
+                sleep_like_mediatek();
                 // Move the peripherals too, now, while the system clock still
                 // runs: a clock select switches only while both its clocks run,
                 // and the kernel turns the system clock off after this.
