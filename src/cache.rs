@@ -15,6 +15,7 @@ const C: u32 = 1 << 8;
 const B: u32 = 1 << 9;
 
 const MCTREN_ICACHE: u32 = 1 << 0;
+#[allow(dead_code)]
 const MCTREN_DCACHE: u32 = 1 << 1;
 const MCTREN_BTB: u32 = 1 << 4;
 const MCTREN_RAS: u32 = 1 << 5;
@@ -51,10 +52,18 @@ pub fn init() {
     // the secure firmware restores SRAM beneath them, and the next run then
     // reads the last run's state (tasks already spawned, registers unwritten).
     // The I-cache is safe: the restored code is the same code.
-    op(INVALIDATE_ICACHE);
-    csr_set!(csr::MCTREN, MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS);
-    // SAFETY: on the one running hart.
-    unsafe { core::arch::asm!("fence.i") };
+    //
+    // The caches keep their lines across resets and reboots, even the last
+    // firmware's code, so the instructions between switching the I-cache on
+    // and invalidating it may come from a stale line. `_icache_on` (boot.rs)
+    // does both from a fixed place whose bytes never change, which no firmware
+    // runs with the cache on otherwise. (Uncached memory cannot be executed
+    // with the MPU on: MediaTek's table makes every code region cacheable.)
+    unsafe extern "C" {
+        fn _icache_on(bits: u32);
+    }
+    // SAFETY: the routine only sets MCTREN bits and runs cache operations.
+    unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
 }
 
 /// The memory map in the MPU; not yet switched on (see `init`).

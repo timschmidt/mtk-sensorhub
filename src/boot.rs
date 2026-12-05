@@ -26,11 +26,30 @@ region_info:
     .word 0, 0, 0, 0, 0, 0
 
     .section .loader.text, "ax"
+    /* Switch on the MCTREN bits in a0 and invalidate the I-cache (see
+     * cache.rs). At a fixed, line-aligned place, and its bytes must never
+     * change: until the invalidation, the cache may serve this line from an
+     * earlier run. */
+    .balign 64
+    .globl _icache_on
+_icache_on:
+    .option push
+    .option norvc
+    csrs 0x7c0, a0
+    li t0, 0x08
+    .word (5 << 15) | 0x400f
+    fence.i
+    ret
+    .option pop
+
 _loader:
     /* First of all: caches off, then discarded. Neither a reset of the SCP nor
      * a reboot of the phone clears MCTREN, so the caches may still hold the last
-     * run's lines, or the last firmware's code. */
-    li t0, 0x3
+     * run's lines, or the last firmware's code, and its other bits (clock
+     * gating in wfi, the MPU) may be the last firmware's too. */
+    csrr t0, 0x7c0          /* kept for the log (mscratch) */
+    csrw mscratch, t0
+    li t0, 0x183            /* caches, clock gating in wfi, MPU */
     csrc 0x7c0, t0
     li t0, 0x18             /* invalidate the D-cache */
     .word (5 << 15) | 0x400f
@@ -81,7 +100,6 @@ _loader:
     la t0, _vectors
     ori t0, t0, 1
     csrw mtvec, t0
-    csrw mscratch, zero
     li t0, 0x2000           /* mstatus.FS: the FPU on */
     csrs mstatus, t0
     csrw fcsr, zero
@@ -106,7 +124,7 @@ _park:
     .section .text.trap, "ax"
     /* 4 KB aligned: waking from clock-gated sleep takes the vector base as
      * mtvec with its low 12 bits cleared. MediaTek's table is at 0x1000. */
-    .balign 256
+    .balign 4096
     .globl _vectors
 _vectors:
     .option push
@@ -163,6 +181,7 @@ _trap_entry:
     csrr a0, mcause
     csrr a1, mepc
     csrr a2, mtval
+    lw a3, 0(sp)
     call trap_rust
 
     lw t0, 144(sp)

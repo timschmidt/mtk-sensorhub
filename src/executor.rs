@@ -44,9 +44,11 @@ pub fn run(init: impl FnOnce(Spawner)) -> ! {
                 // taken when the critical section ends.
                 // As MediaTek's idle path: a data-cache barrier before the
                 // wait and an instruction-cache barrier after.
+                crate::power::before_sleep();
                 crate::cache::op(crate::cache::BARRIER_DCACHE);
                 unsafe { core::arch::asm!("wfi") };
                 crate::cache::op(crate::cache::BARRIER_ICACHE);
+                crate::power::after_sleep();
             }
         });
     }

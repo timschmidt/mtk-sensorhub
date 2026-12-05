@@ -94,6 +94,8 @@ const SEC_CTRL: Reg = Reg(0x700a_5000);
 /// Settle times and the voltage request, as ChromiumOS EC sets them for the
 /// RV55 and MediaTek's firmware sets the request count.
 pub fn init() {
+    // A sleep request left by an earlier run survives resets and reboots.
+    Reg(clk::BASE + 0x34).modify(|v| v & !1);
     VREQ_CTRL.write((1 << 0) | (1 << 16));
     GENERAL_CTRL.modify(|v| v & !0x3);
     SEC_CTRL.modify(|v| v & !(1 << 4));

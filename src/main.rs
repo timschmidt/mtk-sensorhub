@@ -50,7 +50,8 @@ unsafe impl critical_section::Impl for CriticalSection {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32) {
+extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32, ra: u32) {
+    let _ = ra;
     if mcause & 0x8000_0000 != 0 && mcause & 0x1f == 11 {
         irq::dispatch();
     } else if mcause & 0x8000_0000 != 0 {
@@ -62,8 +63,12 @@ extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32) {
     }
 }
 
+/// `MCTREN` as the loader found it (it survives resets and reboots).
+static STARTING_MCTREN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 #[unsafe(no_mangle)]
 extern "C" fn rust_start() -> ! {
+    STARTING_MCTREN.store(csr_read!(0x340), core::sync::atomic::Ordering::Relaxed);
     let previous = debug::previous();
     let watchdog_found = watchdog::found();
     cache::init();
@@ -89,6 +94,7 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
     ipi::send(ipi::id::READY, &[SRAM_SIZE]).await;
     debug::stage(4);
     log!(1, watchdog_found, "mtk-sensorhub {} wdt {:x}", env!("CARGO_PKG_VERSION"), watchdog_found);
+    log!(1, 0, "MCTREN at start {:x}", STARTING_MCTREN.load(core::sync::atomic::Ordering::Relaxed));
     if previous[0] >> 16 == 0xdead {
         log!(2, previous[1], "last run faulted {:x} at {:x}", previous[0], previous[1]);
     }
@@ -114,6 +120,7 @@ async fn status() {
     loop {
         embassy_time::Timer::after_secs(20).await;
         let (synced, rings, sent, refused) = hub::status();
+        log!(9, 0, "sleep acks {} timeouts {} status {:x}", power::SLEEP_ACKS.load(core::sync::atomic::Ordering::Relaxed), power::SLEEP_TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed), regs::Reg(regs::clk::BASE + 0x9c).read());
         log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));
         log!(
             9,
