@@ -1,0 +1,210 @@
+//! Start-up: the loader the bootloader expects, then the run-time set-up.
+//!
+//! The bootloader (MediaTek's LK) copies the image's first 8 KB into SRAM at 0
+//! and fills in the region table at 4: where in DRAM it put the image, and how
+//! big it is. It refuses to boot the phone unless the table's size word reads
+//! 0x38. The SCP then starts at 0 on both hardware threads. Thread 0 maps the
+//! DRAM into the SCP's window at 0x2000_0000, copies the rest of the image into
+//! SRAM, sets up the stack, the trap vector and the FPU, clears .bss and calls
+//! `rust_start`. Thread 1 sleeps.
+
+core::arch::global_asm!(
+    r#"
+    .section .loader.header, "ax"
+    .globl _start
+_start:
+    .option push
+    .option norvc
+    j _loader
+    .option pop
+
+    /* struct scp_region_info_st, filled in by the bootloader. */
+    .globl region_info
+region_info:
+    .word 0, 0, 0, 0, 0, 0, 0
+    .word 0x38              /* struct_size */
+    .word 0, 0, 0, 0, 0, 0
+
+    .section .loader.text, "ax"
+_loader:
+    csrw mie, zero
+    csrr t0, mhartid
+    bnez t0, _park
+
+    /* The DRAM window: SCP 0x2xxxxxxx reaches the 256 MB that holds the image. */
+    lw t0, 4(zero)          /* ap_loader_start */
+    srli t0, t0, 28
+    slli t0, t0, 16
+    ori t0, t0, 0x600
+    li t1, 0x700a5060
+    sw t0, 0(t1)
+
+    /* Copy the image after the loader from DRAM into SRAM. */
+    lw t0, 12(zero)         /* ap_firmware_start: the image's byte 0x2000 */
+    slli t0, t0, 4
+    srli t0, t0, 4
+    li t1, 0x20000000
+    add t0, t0, t1
+    lw t1, 8(zero)          /* ap_loader_size: where the copy starts */
+    lw t2, 16(zero)         /* ap_firmware_size: where it ends */
+1:
+    bgeu t1, t2, 2f
+    lw t3, 0(t0)
+    sw t3, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    j 1b
+2:
+    fence
+    fence.i
+
+    .option push
+    .option norelax
+    la gp, __global_pointer$
+    .option pop
+    la sp, _stack_top
+    la t0, _trap_entry
+    csrw mtvec, t0
+    csrw mscratch, zero
+    li t0, 0x2000           /* mstatus.FS: the FPU on */
+    csrs mstatus, t0
+    csrw fcsr, zero
+
+    la t0, _sbss
+    la t1, _ebss
+3:
+    bgeu t0, t1, 4f
+    sw zero, 0(t0)
+    addi t0, t0, 4
+    j 3b
+4:
+    call rust_start
+
+_park:
+    csrw mie, zero
+5:
+    wfi
+    j 5b
+
+    /* Traps: save what a call may clobber, let Rust handle it, return. */
+    .section .text.trap, "ax"
+    .balign 4
+    .globl _trap_entry
+_trap_entry:
+    addi sp, sp, -160
+    sw ra, 0(sp)
+    sw t0, 4(sp)
+    sw t1, 8(sp)
+    sw t2, 12(sp)
+    sw t3, 16(sp)
+    sw t4, 20(sp)
+    sw t5, 24(sp)
+    sw t6, 28(sp)
+    sw a0, 32(sp)
+    sw a1, 36(sp)
+    sw a2, 40(sp)
+    sw a3, 44(sp)
+    sw a4, 48(sp)
+    sw a5, 52(sp)
+    sw a6, 56(sp)
+    sw a7, 60(sp)
+    fsw ft0, 64(sp)
+    fsw ft1, 68(sp)
+    fsw ft2, 72(sp)
+    fsw ft3, 76(sp)
+    fsw ft4, 80(sp)
+    fsw ft5, 84(sp)
+    fsw ft6, 88(sp)
+    fsw ft7, 92(sp)
+    fsw ft8, 96(sp)
+    fsw ft9, 100(sp)
+    fsw ft10, 104(sp)
+    fsw ft11, 108(sp)
+    fsw fa0, 112(sp)
+    fsw fa1, 116(sp)
+    fsw fa2, 120(sp)
+    fsw fa3, 124(sp)
+    fsw fa4, 128(sp)
+    fsw fa5, 132(sp)
+    fsw fa6, 136(sp)
+    fsw fa7, 140(sp)
+    frcsr t0
+    sw t0, 144(sp)
+
+    csrr a0, mcause
+    csrr a1, mepc
+    csrr a2, mtval
+    call trap_rust
+
+    lw t0, 144(sp)
+    fscsr t0
+    flw ft0, 64(sp)
+    flw ft1, 68(sp)
+    flw ft2, 72(sp)
+    flw ft3, 76(sp)
+    flw ft4, 80(sp)
+    flw ft5, 84(sp)
+    flw ft6, 88(sp)
+    flw ft7, 92(sp)
+    flw ft8, 96(sp)
+    flw ft9, 100(sp)
+    flw ft10, 104(sp)
+    flw ft11, 108(sp)
+    flw fa0, 112(sp)
+    flw fa1, 116(sp)
+    flw fa2, 120(sp)
+    flw fa3, 124(sp)
+    flw fa4, 128(sp)
+    flw fa5, 132(sp)
+    flw fa6, 136(sp)
+    flw fa7, 140(sp)
+    lw ra, 0(sp)
+    lw t0, 4(sp)
+    lw t1, 8(sp)
+    lw t2, 12(sp)
+    lw t3, 16(sp)
+    lw t4, 20(sp)
+    lw t5, 24(sp)
+    lw t6, 28(sp)
+    lw a0, 32(sp)
+    lw a1, 36(sp)
+    lw a2, 40(sp)
+    lw a3, 44(sp)
+    lw a4, 48(sp)
+    lw a5, 52(sp)
+    lw a6, 56(sp)
+    lw a7, 60(sp)
+    addi sp, sp, 160
+    mret
+"#
+);
+
+/// The region table the bootloader filled in.
+#[repr(C)]
+pub struct RegionInfo {
+    pub ap_loader_start: u32,
+    pub ap_loader_size: u32,
+    pub ap_firmware_start: u32,
+    pub ap_firmware_size: u32,
+    pub ap_dram_start: u32,
+    pub ap_dram_size: u32,
+    pub ap_dram_backup_start: u32,
+    pub struct_size: u32,
+    pub scp_log_thru_ap_uart: u32,
+    pub task_context_ptr: u32,
+    pub scpctl: u32,
+    pub regdump_start: u32,
+    pub regdump_size: u32,
+    pub ap_params_start: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<RegionInfo>() == 0x38);
+
+pub fn region_info() -> &'static RegionInfo {
+    unsafe extern "C" {
+        static region_info: RegionInfo;
+    }
+    // SAFETY: the bootloader wrote it before the SCP started, and nothing writes
+    // it afterwards.
+    unsafe { &*core::ptr::addr_of!(region_info) }
+}

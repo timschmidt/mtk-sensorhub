@@ -1,0 +1,27 @@
+[package]
+name = "mtk-sensorhub"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Open firmware for MediaTek's sensor hub (SCP), written in Rust with Embassy"
+
+[dependencies]
+embassy-executor = { version = "0.10", features = [] }
+embassy-time = { version = "0.5", features = ["tick-hz-32_768"] }
+embassy-time-driver = "0.2"
+embassy-time-queue-utils = "0.3"
+embassy-sync = "0.8"
+embassy-futures = "0.1"
+heapless = "0.9"
+critical-section = { version = "1.2", features = ["restore-state-bool"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = true
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"
