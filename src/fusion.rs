@@ -313,8 +313,9 @@ impl Motion {
 }
 
 /// A double chop (Motorola's flashlight gesture): two sharp swings of the
-/// phone, 150-700 ms apart. Thresholds are first guesses, not yet tuned on a
-/// hand.
+/// phone, 150-1000 ms apart. Tried by hand on 2026-12-05: it worked but missed
+/// some gestures, so the peak threshold came down from 12 to 10 m/s² and the
+/// longest gap went up from 0.7 to 1 s.
 pub struct Chop {
     first_ns: Option<u64>,
     last_peak_ns: u64,
@@ -323,10 +324,10 @@ pub struct Chop {
 }
 
 impl Chop {
-    const PEAK: f32 = 12.0;
-    const RELEASE: f32 = 6.0;
+    const PEAK: f32 = 10.0;
+    const RELEASE: f32 = 5.0;
     const MIN_GAP_NS: u64 = 150_000_000;
-    const MAX_GAP_NS: u64 = 700_000_000;
+    const MAX_GAP_NS: u64 = 1_000_000_000;
     const REFRACTORY_NS: u64 = 1_500_000_000;
 
     pub const fn new() -> Self {
