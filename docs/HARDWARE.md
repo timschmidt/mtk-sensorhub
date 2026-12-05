@@ -301,7 +301,9 @@ sends the core, on waking, to a fixed low address: an illegal instruction at
 `0x10`, inside the bootloader's region table. So waking from clock-gated sleep
 enters somewhere of the hardware's choosing; MediaTek's image keeps data there
 too, so its wake entry is configured elsewhere (CSR `0xbd0`'s other bits are the
-first suspect). **open**
+first suspect). Initialising the CSRs MediaTek's loader initialises (`0x7e0` = 3,
+`0x7e1`-`0x7e6` and `0x8f0`-`0x8fb` = 0, `mstatus` bits 23 and 25) as well makes
+the clock switch's busy-wait on the 32 kHz timer never end. **open**
 
 ### Caches and the MPU
 
