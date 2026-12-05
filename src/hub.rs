@@ -45,6 +45,7 @@ pub mod sensor {
     pub const SIGNIFICANT_MOTION: u8 = 17;
     pub const STEP_DETECTOR: u8 = 18;
     pub const STEP_COUNTER: u8 = 19;
+    pub const WAKE_GESTURE: u8 = 23;
     pub const DEVICE_ORIENTATION: u8 = 27;
     pub const STATIONARY_DETECT: u8 = 29;
     pub const MOTION_DETECT: u8 = 30;
@@ -158,7 +159,12 @@ const fn virt(sensor_type: u8, gain: u32) -> Info {
     Info { sensor_type, gain, name: b"mtk-sensorhub", vendor: b"open" }
 }
 
-const SENSORS: [Info; 15] = [
+/// Gestures reported on WAKE_GESTURE.
+pub mod gesture {
+    pub const DOUBLE_CHOP: i32 = 1;
+}
+
+const SENSORS: [Info; 16] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
@@ -174,6 +180,7 @@ const SENSORS: [Info; 15] = [
     virt(sensor::DEVICE_ORIENTATION, 1),
     virt(sensor::STATIONARY_DETECT, 1),
     virt(sensor::MOTION_DETECT, 1),
+    virt(sensor::WAKE_GESTURE, 1),
 ];
 
 pub fn now_ns() -> u64 {

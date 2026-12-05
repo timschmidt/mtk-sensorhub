@@ -8,7 +8,7 @@ use embassy_futures::select::select;
 use embassy_time::{Duration, Timer};
 
 use super::sh5001::{self, Sh5001};
-use crate::fusion::{self, Attitude, Bias, Motion, Steps};
+use crate::fusion::{self, Attitude, Bias, Chop, Motion, Steps};
 use crate::hub::{self, GAIN, QUATERNION_GAIN, action, sensor};
 use crate::{clock, log};
 
@@ -23,7 +23,8 @@ const CONTINUOUS: [u8; 7] = [
     sensor::GAME_ROTATION_VECTOR,
 ];
 /// Sensors that report events; they need the IMU at 50 Hz.
-const EVENTS: [u8; 6] = [
+const EVENTS: [u8; 7] = [
+    sensor::WAKE_GESTURE,
     sensor::SIGNIFICANT_MOTION,
     sensor::STEP_DETECTOR,
     sensor::STEP_COUNTER,
@@ -63,6 +64,7 @@ pub async fn run() {
     }
     let (mut attitude, mut bias, mut steps, mut motion) = (Attitude::new(), Bias::new(), Steps::new(), Motion::new());
     let mut orientation = 0u8;
+    let mut chop = Chop::new();
     let mut reported_steps = u32::MAX;
     let mut counter_was_on = false;
     let mut warm_until = 0u64;
@@ -155,6 +157,11 @@ pub async fn run() {
         if counter_on && steps.count != reported_steps {
             reported_steps = steps.count;
             send(sensor::STEP_COUNTER, now, [steps.count as i32, 0, 0, 0, 0, 0]).await;
+        }
+        if now > warm_until && chop.update(linear, now) && on(sensor::WAKE_GESTURE) {
+            // Reported as a wake-up event: the mailbox interrupt wakes Linux.
+            send(sensor::WAKE_GESTURE, now, [hub::gesture::DOUBLE_CHOP, 0, 0, 0, 0, 0]).await;
+            log!(33, 0, "double chop");
         }
         let new_orientation = fusion::orientation(gravity, orientation);
         if on(sensor::DEVICE_ORIENTATION) && new_orientation != orientation {

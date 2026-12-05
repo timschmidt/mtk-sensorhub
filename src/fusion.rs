@@ -196,3 +196,58 @@ impl Motion {
         false
     }
 }
+
+/// A double chop (Motorola's flashlight gesture): two sharp swings of the
+/// phone, 150-700 ms apart. Thresholds are first guesses, not yet tuned on a
+/// hand.
+pub struct Chop {
+    first_ns: Option<u64>,
+    last_peak_ns: u64,
+    quiet_until: u64,
+    above: bool,
+}
+
+impl Chop {
+    const PEAK: f32 = 12.0;
+    const RELEASE: f32 = 6.0;
+    const MIN_GAP_NS: u64 = 150_000_000;
+    const MAX_GAP_NS: u64 = 700_000_000;
+    const REFRACTORY_NS: u64 = 1_500_000_000;
+
+    pub const fn new() -> Self {
+        Chop { first_ns: None, last_peak_ns: 0, quiet_until: 0, above: false }
+    }
+
+    /// True when this sample completes a double chop.
+    pub fn update(&mut self, linear: [f32; 3], now_ns: u64) -> bool {
+        let magnitude = sqrtf(linear.iter().map(|c| c * c).sum());
+        if now_ns < self.quiet_until {
+            return false;
+        }
+        if self.above {
+            if magnitude < Self::RELEASE {
+                self.above = false;
+            }
+            return false;
+        }
+        if magnitude < Self::PEAK {
+            if self.first_ns.is_some_and(|t| now_ns > t + Self::MAX_GAP_NS) {
+                self.first_ns = None;
+            }
+            return false;
+        }
+        self.above = true;
+        self.last_peak_ns = now_ns;
+        match self.first_ns {
+            Some(t) if now_ns >= t + Self::MIN_GAP_NS && now_ns <= t + Self::MAX_GAP_NS => {
+                self.first_ns = None;
+                self.quiet_until = now_ns + Self::REFRACTORY_NS;
+                true
+            }
+            _ => {
+                self.first_ns = Some(now_ns);
+                false
+            }
+        }
+    }
+}
