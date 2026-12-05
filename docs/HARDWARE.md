@@ -291,7 +291,11 @@ after waking (the trap vector) raises an illegal-instruction fault, as if the
 fetch returned zeros, with the longest settle times too. MediaTek's idle path
 also puts a data-cache barrier before `wfi` and an instruction-cache barrier
 after (EC's cache operations), arms every wake-enabled interrupt and regroups
-them first. **open**
+them first. With the instruction cache on (`MCTREN` bit 0, after EC's
+invalidate operation) and bit 7, the fault moves to the second instruction of
+the trap vector (`0xf0`): fetches from SRAM after waking return invalid words,
+as if part of SRAM lost power. Which SRAM MediaTek's firmware keeps retained,
+and how, is the next thing to find. **open**
 
 ### Watchdog
 
