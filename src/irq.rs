@@ -58,6 +58,9 @@ pub fn pending(word: usize) -> u32 {
 }
 
 /// Called from the trap handler for a machine external interrupt.
+/// Interrupts taken, by number: where the hub's wake-ups come from.
+pub static COUNTS: [core::sync::atomic::AtomicU32; 96] = [const { core::sync::atomic::AtomicU32::new(0) }; 96];
+
 pub fn dispatch() {
     let group = csr_read!(csr::VIC_MICAUSE) as usize;
     if group < intc::GROUPS {
@@ -67,6 +70,7 @@ pub fn dispatch() {
                 let bit = 31 - status.leading_zeros() as usize;
                 status &= !(1 << bit);
                 // SAFETY: written only with interrupts off; we are in the handler.
+                COUNTS[(word * 32 + bit).min(COUNTS.len() - 1)].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 match unsafe { (*core::ptr::addr_of!(HANDLERS))[word * 32 + bit] } {
                     Some(handler) => handler(),
                     None => crate::debug::unexpected_irq(word * 32 + bit),

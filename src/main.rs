@@ -118,8 +118,33 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
 /// Every 20 seconds, a line of state for the log.
 #[embassy_executor::task]
 async fn status() {
+    let mut sleeps = 0u32;
     loop {
         embassy_time::Timer::after_secs(20).await;
+        let now = executor::SLEEPS.load(core::sync::atomic::Ordering::Relaxed);
+        log!(9, now.wrapping_sub(sleeps) / 20, "wakes per second {}", now.wrapping_sub(sleeps) / 20);
+        sleeps = now;
+        // The busiest interrupt sources over the last 20 s.
+        static mut SEEN: [u32; 96] = [0; 96];
+        let mut top = [(0u32, 0usize); 4];
+        for (n, count) in irq::COUNTS.iter().enumerate() {
+            let c = count.load(core::sync::atomic::Ordering::Relaxed);
+            // SAFETY: only this task touches SEEN.
+            let seen = unsafe { &mut (*core::ptr::addr_of_mut!(SEEN))[n] };
+            let delta = c.wrapping_sub(*seen) / 20;
+            *seen = c;
+            if let Some(slot) = top.iter_mut().min_by_key(|t| t.0).filter(|t| delta > t.0) {
+                *slot = (delta, n);
+            }
+        }
+        log!(9, 0, "irq/s {:?}", top);
+        log!(
+            9,
+            0,
+            "st480 id failures {} measured {}",
+            sensors::magnetic::ID_FAILURES.load(core::sync::atomic::Ordering::Relaxed),
+            sensors::magnetic::MEASUREMENTS.load(core::sync::atomic::Ordering::Relaxed)
+        );
         let (synced, rings, sent, refused) = hub::status();
         log!(9, 0, "sleep acks {} timeouts {} status {:x}", power::SLEEP_ACKS.load(core::sync::atomic::Ordering::Relaxed), power::SLEEP_TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed), regs::Reg(regs::clk::BASE + 0x9c).read());
         log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));

@@ -169,6 +169,16 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   fourth entry) that sits **one byte off** in the image: disassemble it from an
   odd address. It reads its board settings (`bus_id`, `slave_addr`,
   `direction`) through calls into DRAM-resident code. **seen**
+- **SH5001 FIFO** (registers from Senodia's reference driver): status at `0x1b`
+  (bytes waiting, 12 bits, low byte first), data at `0x1d`, configuration at
+  `0x35`-`0x39` (`0x35` bit 7 resets it, bits 0-1 the mode, 2 = stream; `0x38`
+  the channels, `0x3f` for accelerometer and gyroscope; `0x39` down-sampling,
+  0 for none). Frames are 12 bytes, accelerometer then gyroscope, and the FIFO
+  holds 1024 bytes. Its count runs at **110 Hz** on this phone, the "125 Hz"
+  setting on the chip's slower oscillator; FIFO frames match direct reads. A
+  burst of reads from `0x1d` may be split across SPI transfers (ours move 32
+  bytes); a transfer cut short leaves the FIFO mid-frame, so we reset it after
+  any error. **tested**
 - Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
 
 ## Booting
@@ -355,6 +365,17 @@ path (`0x444e`), `0x7c5` = 0 (`0x16e2`), `0xbc0` = 3 at start-up next to the
 counter resets (`0x24412`), and `0xbd3`/`0xbd4`, which look like an indirect
 register window (`0x22136`). **open**
 
+**Reconsidered:** the same fault, at `0x10`, was recorded once **without** bit 7,
+after the hub had stopped answering for two seconds and the kernel reset it
+("SCP GPR in wfi"). So a fault at `0x10` is most likely left by the kernel's
+reset of a hung core, not where waking enters. With bit 7, then, the core most
+likely sleeps and never wakes: no wake-up reaches it in clock-gated sleep. The
+wake sources for that mode, which MediaTek's idle path sets up (it re-arms
+every wake-enabled interrupt before sleeping), are the next place to look. (Its
+writes of `1 << n` to CSR `0x5c0`, each followed by three `nop`s, at `0x4496`
+and `0x44f0`, raise a software interrupt in group n: FreeRTOS's yield, not wake
+configuration.) **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
@@ -394,6 +415,18 @@ its code must stay the same from build to build, since until then the core may
 run cached copies of it. After flashing a different firmware (MediaTek's
 included), the first boot may still run stale cached code and fail: reboot
 once more. **tested**
+
+### Wake-ups
+
+Counted by the executor and by interrupt (logged every 20 s). With Linux's
+sensor proxy holding the accelerometer at 50 Hz and Tarot holding the gesture,
+the hub woke 57-67 times a second when it read the IMU once per period, and
+35-48 with the SH5001's FIFO read in batches. Most wake-ups were the alarm
+timer: sending a message polls every 200 us while the kernel has not yet taken
+the previous one, so data sent in bursts (a FIFO batch) must share one
+notification (`hub::begin_burst`). While Linux reads sensors, the kernel also
+switches the hub's clock between 250 and 330 MHz every 10-50 ms (logged as
+`clock N MHz`), each a full oscillator reprogramming. **tested**
 
 ### Watchdog
 

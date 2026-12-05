@@ -24,6 +24,10 @@ pub enum Idle {
 
 static IDLE: AtomicU8 = AtomicU8::new(Idle::Wait as u8);
 
+/// How many times the core has slept (each ends in a wake-up): a measure of
+/// how often the hub has work, for the status log.
+pub static SLEEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 pub fn set_idle(idle: Idle) {
     IDLE.store(idle as u8, Ordering::Relaxed);
 }
@@ -47,6 +51,7 @@ pub fn run(init: impl FnOnce(Spawner)) -> ! {
                 crate::power::before_sleep();
                 crate::cache::op(crate::cache::BARRIER_DCACHE);
                 unsafe { core::arch::asm!("wfi") };
+                SLEEPS.fetch_add(1, Ordering::Relaxed);
                 crate::cache::op(crate::cache::BARRIER_ICACHE);
                 crate::power::after_sleep();
             }

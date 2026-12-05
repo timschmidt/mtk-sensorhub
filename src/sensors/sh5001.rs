@@ -16,7 +16,19 @@ mod reg {
     pub const GYRO_CONF0: u8 = 0x23;
     pub const GYRO_CONF1: u8 = 0x24;
     pub const GYRO_CONF2: u8 = 0x25;
+    pub const FIFO_STA0: u8 = 0x1b;
+    pub const FIFO_DATA: u8 = 0x1d;
+    pub const FIFO_CONF0: u8 = 0x35;
+    pub const FIFO_CONF1: u8 = 0x36;
+    pub const FIFO_CONF2: u8 = 0x37;
+    pub const FIFO_CONF3: u8 = 0x38;
+    pub const FIFO_CONF4: u8 = 0x39;
 }
+
+/// Bytes per FIFO frame: accelerometer then gyroscope, x, y, z, 16 bits each.
+pub const FRAME_BYTES: usize = 12;
+/// The FIFO holds 1024 bytes: 85 frames, 0.68 s at 125 Hz.
+pub const FIFO_FRAMES: usize = 1024 / FRAME_BYTES;
 
 /// Accelerometer ±16 g: 2048 counts per g.
 pub const ACC_COUNTS_PER_G: i32 = 2048;
@@ -86,6 +98,57 @@ impl Sh5001 {
         self.read(reg::ACC_X_L, &mut raw)?;
         let w = |i: usize| i16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]);
         Ok(Sample { acc: [w(0), w(1), w(2)], gyro: [w(3), w(4), w(5)] })
+    }
+
+    /// Record every sample in the FIFO, overwriting the oldest when full
+    /// (stream mode): accelerometer and gyroscope, at the output rate. From
+    /// Senodia's reference driver (`SH5001_InitFIFO`), with stream mode.
+    pub fn fifo_start(&mut self) -> Result<(), spi::Error> {
+        const RESET: u8 = 0x80;
+        const MODE_STREAM: u8 = 0x02;
+        /// Accelerometer and gyroscope x, y, z.
+        const CHANNELS: u8 = 0x3f;
+        /// Watermark (unused: no interrupt line), the reference's 120 bytes.
+        const WATERMARK: u16 = 120;
+        self.modify(reg::FIFO_CONF0, 0xff, RESET)?;
+        // No down-sampling: every output sample.
+        self.write(reg::FIFO_CONF4, 0)?;
+        self.modify(reg::FIFO_CONF2, 0x88, ((WATERMARK >> 8) as u8) & 0x07)?;
+        self.write(reg::FIFO_CONF3, CHANNELS)?;
+        self.write(reg::FIFO_CONF1, WATERMARK as u8)?;
+        self.modify(reg::FIFO_CONF0, 0x7f, 0)?;
+        self.write(reg::FIFO_CONF0, MODE_STREAM)
+    }
+
+    pub fn fifo_stop(&mut self) -> Result<(), spi::Error> {
+        self.write(reg::FIFO_CONF0, 0)
+    }
+
+    /// Bytes waiting in the FIFO, and its status bits.
+    pub fn fifo_status(&mut self) -> Result<(usize, u8), spi::Error> {
+        let mut v = [0u8; 2];
+        self.read(reg::FIFO_STA0, &mut v)?;
+        Ok(((usize::from(v[1] & 0x0f) << 8) | usize::from(v[0]), v[1] & 0x70))
+    }
+
+    /// Read whole frames from the FIFO, oldest first, into `out`; returns how
+    /// many. Two frames per SPI transfer (the controller moves 32 bytes).
+    pub fn fifo_read(&mut self, out: &mut [Sample]) -> Result<usize, spi::Error> {
+        let (bytes, _) = self.fifo_status()?;
+        let frames = (bytes / FRAME_BYTES).min(out.len());
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(2);
+            let mut raw = [0u8; 2 * FRAME_BYTES];
+            self.read(reg::FIFO_DATA, &mut raw[..n * FRAME_BYTES])?;
+            for k in 0..n {
+                let f = &raw[k * FRAME_BYTES..(k + 1) * FRAME_BYTES];
+                let w = |i: usize| i16::from_le_bytes([f[2 * i], f[2 * i + 1]]);
+                out[done + k] = Sample { acc: [w(0), w(1), w(2)], gyro: [w(3), w(4), w(5)] };
+            }
+            done += n;
+        }
+        Ok(frames)
     }
 
     /// The configuration registers, for the log.

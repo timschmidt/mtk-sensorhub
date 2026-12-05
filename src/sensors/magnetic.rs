@@ -17,6 +17,10 @@ use crate::{clock, i2c, log};
 pub static FIELD: critical_section::Mutex<core::cell::Cell<Option<([i32; 3], u64)>>> =
     critical_section::Mutex::new(core::cell::Cell::new(None));
 
+/// For the status log: failed identifications, and measurements made.
+pub static ID_FAILURES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static MEASUREMENTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The latest field, if measured in the last `max_age_ns`.
 pub fn latest(now_ns: u64, max_age_ns: u64) -> Option<[f32; 3]> {
     let (field, at) = critical_section::with(|cs| FIELD.borrow(cs).get())?;
@@ -72,6 +76,7 @@ pub async fn run() {
                     log!(41, tries, "st480 missing {:x?}", other.ok());
                 }
                 tries += 1;
+                ID_FAILURES.store(tries, core::sync::atomic::Ordering::Relaxed);
                 Timer::after_secs(1).await;
                 bus = i2c::I2c::new(0);
             }
@@ -109,6 +114,7 @@ pub async fn run() {
         let now = hub::now_ns();
         match st480::read(&mut bus) {
             Ok((status, counts)) if status & st480::STATUS_READY != 0 => {
+                MEASUREMENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 let field = st480::to_android(core::array::from_fn(|i| i32::from(counts[i]) * st480::NT_PER_COUNT[i]));
                 hard_iron.update(field);
                 let bias = hard_iron.offset();

@@ -126,6 +126,28 @@ pub static LATENCY_NS: [AtomicU32; sensor::COUNT] = [const { AtomicU32::new(0) }
 /// When the oldest unannounced item was written, in our ns, or 0.
 static PENDING_SINCE: AtomicU32 = AtomicU32::new(0);
 static PENDING_WP: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The sensor whose item was last held back, for its notification.
+static PENDING_TYPE: AtomicU32 = AtomicU32::new(0);
+/// While set, data items go into the ring without a notification each; the
+/// burst's end sends one (see `begin_burst`).
+static BURST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Start a burst of data items (a batch read from a FIFO): one notification
+/// at the end instead of one per item, each of which would wait for the kernel
+/// to take the one before.
+pub fn begin_burst() {
+    BURST.store(true, Ordering::Relaxed);
+}
+
+/// End a burst: announce what it put in the ring.
+pub async fn end_burst() {
+    BURST.store(false, Ordering::Relaxed);
+    // Unless batching may still hold it back.
+    let held_by_latency = PENDING_SINCE.load(Ordering::Relaxed) != 0;
+    if !held_by_latency {
+        announce_pending(PENDING_TYPE.load(Ordering::Relaxed) as u8).await;
+    }
+}
 
 pub fn period(sensor_type: u8) -> u32 {
     PERIOD_NS[usize::from(sensor_type)].load(Ordering::Relaxed)
@@ -307,8 +329,11 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
         report(1, ring.size(), ring.item_size());
         return false;
     };
-    let _ = wp;
     SENT.fetch_add(1, Ordering::Relaxed);
+    if BURST.load(Ordering::Relaxed) && action == action::DATA {
+        PENDING_WP.store(wp, Ordering::Relaxed);
+        PENDING_TYPE.store(u32::from(sensor_type), Ordering::Relaxed);
+    }
     // Batching: hold the notification while every item waiting may wait.
     let our_now = now_ns();
     let latency = LATENCY_NS[usize::from(sensor_type)].load(Ordering::Relaxed);
@@ -324,9 +349,12 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
         let full = ring.size() > 0 && fill(&ring, wp) * 5 > ring.size() * 4;
         if waited_ns < u64::from(latency) && !full {
             PENDING_WP.store(wp, Ordering::Relaxed);
-            SENT.fetch_add(1, Ordering::Relaxed);
+            PENDING_TYPE.store(u32::from(sensor_type), Ordering::Relaxed);
             return true;
         }
+    }
+    if BURST.load(Ordering::Relaxed) && action == action::DATA {
+        return true;
     }
     PENDING_SINCE.store(0, Ordering::Relaxed);
     PENDING_WP.store(u32::MAX, Ordering::Relaxed);
