@@ -38,8 +38,19 @@ pub mod sensor {
     pub const GYROSCOPE: u8 = 4;
     pub const LIGHT: u8 = 5;
     pub const PROXIMITY: u8 = 8;
+    pub const GRAVITY: u8 = 9;
+    pub const LINEAR_ACCELERATION: u8 = 10;
+    pub const GAME_ROTATION_VECTOR: u8 = 15;
+    pub const GYROSCOPE_UNCALIBRATED: u8 = 16;
+    pub const SIGNIFICANT_MOTION: u8 = 17;
+    pub const STEP_DETECTOR: u8 = 18;
+    pub const STEP_COUNTER: u8 = 19;
+    pub const DEVICE_ORIENTATION: u8 = 27;
+    pub const STATIONARY_DETECT: u8 = 29;
+    pub const MOTION_DETECT: u8 = 30;
+    pub const ACCELEROMETER_UNCALIBRATED: u8 = 35;
     /// Types we keep state for.
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 64;
 }
 
 mod ctrl {
@@ -140,11 +151,29 @@ struct Info {
 /// Values reach the kernel multiplied by the gain: m/s² and rad/s times 1000.
 pub const GAIN: u32 = 1000;
 
-const SENSORS: [Info; 4] = [
+/// Quaternions reach the kernel times a million.
+pub const QUATERNION_GAIN: u32 = 1_000_000;
+
+const fn virt(sensor_type: u8, gain: u32) -> Info {
+    Info { sensor_type, gain, name: b"mtk-sensorhub", vendor: b"open" }
+}
+
+const SENSORS: [Info; 15] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
     Info { sensor_type: sensor::PROXIMITY, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
+    Info { sensor_type: sensor::ACCELEROMETER_UNCALIBRATED, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::GYROSCOPE_UNCALIBRATED, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
+    virt(sensor::GRAVITY, GAIN),
+    virt(sensor::LINEAR_ACCELERATION, GAIN),
+    virt(sensor::GAME_ROTATION_VECTOR, QUATERNION_GAIN),
+    virt(sensor::SIGNIFICANT_MOTION, 1),
+    virt(sensor::STEP_DETECTOR, 1),
+    virt(sensor::STEP_COUNTER, 1),
+    virt(sensor::DEVICE_ORIENTATION, 1),
+    virt(sensor::STATIONARY_DETECT, 1),
+    virt(sensor::MOTION_DETECT, 1),
 ];
 
 pub fn now_ns() -> u64 {

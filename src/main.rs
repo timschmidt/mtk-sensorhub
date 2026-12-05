@@ -9,6 +9,7 @@ mod clock;
 mod debug;
 mod dram;
 mod executor;
+mod fusion;
 mod hub;
 mod i2c;
 mod ipi;

@@ -1,0 +1,198 @@
+//! Virtual sensors from the accelerometer and gyroscope, computed on the hub:
+//! attitude (Mahony's filter), gravity, linear acceleration, the game rotation
+//! vector, gyroscope bias learned while still, steps, device orientation, and
+//! motion, stillness and significant motion.
+
+use libm::{fabsf, sqrtf};
+
+const G: f32 = 9.806_65;
+
+/// Mahony's complementary filter: the accelerometer pulls the gyroscope's
+/// integrated attitude towards gravity.
+pub struct Attitude {
+    /// Quaternion w, x, y, z: from the device frame to the world frame.
+    pub q: [f32; 4],
+    integral: [f32; 3],
+}
+
+impl Attitude {
+    const KP: f32 = 1.0;
+    const KI: f32 = 0.02;
+
+    pub const fn new() -> Self {
+        Attitude { q: [1.0, 0.0, 0.0, 0.0], integral: [0.0; 3] }
+    }
+
+    /// Start from the attitude the accelerometer gives (yaw unknown, so zero).
+    pub fn align(&mut self, acc: [f32; 3]) {
+        let n = sqrtf(acc.iter().map(|c| c * c).sum());
+        if n < 0.1 {
+            return;
+        }
+        let a = acc.map(|c| c / n);
+        // The rotation taking `a` to the vertical: [1 + a·z, a × z].
+        let q = if a[2] > -0.999 { [1.0 + a[2], a[1], -a[0], 0.0] } else { [0.0, 1.0, 0.0, 0.0] };
+        let m = sqrtf(q.iter().map(|c| c * c).sum());
+        self.q = q.map(|c| c / m);
+        self.integral = [0.0; 3];
+    }
+
+    /// Gravity's direction in the device frame (unit).
+    pub fn down(&self) -> [f32; 3] {
+        let [w, x, y, z] = self.q;
+        [2.0 * (x * z - w * y), 2.0 * (w * x + y * z), w * w - x * x - y * y + z * z]
+    }
+
+    /// One step: gyroscope in rad/s, accelerometer in m/s², `dt` in seconds.
+    pub fn update(&mut self, gyro: [f32; 3], acc: [f32; 3], dt: f32) {
+        let mut g = gyro;
+        let norm = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+        if norm > 0.1 {
+            let a = [acc[0] / norm, acc[1] / norm, acc[2] / norm];
+            let v = self.down();
+            let e = [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]];
+            for i in 0..3 {
+                self.integral[i] += Self::KI * e[i] * dt;
+                g[i] += Self::KP * e[i] + self.integral[i];
+            }
+        }
+        let [w, x, y, z] = self.q;
+        let h = 0.5 * dt;
+        let q = [
+            w + h * (-x * g[0] - y * g[1] - z * g[2]),
+            x + h * (w * g[0] + y * g[2] - z * g[1]),
+            y + h * (w * g[1] - x * g[2] + z * g[0]),
+            z + h * (w * g[2] + x * g[1] - y * g[0]),
+        ];
+        let n = sqrtf(q.iter().map(|c| c * c).sum());
+        self.q = q.map(|c| c / n);
+    }
+
+    pub fn gravity(&self) -> [f32; 3] {
+        self.down().map(|c| c * G)
+    }
+}
+
+/// Learns the gyroscope's bias while the phone lies still.
+pub struct Bias {
+    pub bias: [f32; 3],
+    sum: [f32; 3],
+    count: u32,
+    pub calibrated: bool,
+}
+
+impl Bias {
+    /// Rad/s and m/s² of deviation still counted as still.
+    const STILL_GYRO: f32 = 0.05;
+    const STILL_ACC: f32 = 0.15;
+    const SAMPLES: u32 = 100;
+
+    pub const fn new() -> Self {
+        Bias { bias: [0.0; 3], sum: [0.0; 3], count: 0, calibrated: false }
+    }
+
+    /// Feed a raw gyroscope sample and the accelerometer's deviation from 1 g.
+    pub fn update(&mut self, raw: [f32; 3], acc_deviation: f32) {
+        let centred = [raw[0] - self.bias[0], raw[1] - self.bias[1], raw[2] - self.bias[2]];
+        let still = centred.iter().all(|c| fabsf(*c) < Self::STILL_GYRO || !self.calibrated)
+            && acc_deviation < Self::STILL_ACC
+            && raw.iter().all(|c| fabsf(*c) < 0.3);
+        if !still {
+            self.sum = [0.0; 3];
+            self.count = 0;
+            return;
+        }
+        for i in 0..3 {
+            self.sum[i] += raw[i];
+        }
+        self.count += 1;
+        if self.count == Self::SAMPLES {
+            self.bias = self.sum.map(|s| s / Self::SAMPLES as f32);
+            self.calibrated = true;
+            self.sum = [0.0; 3];
+            self.count = 0;
+        }
+    }
+
+    pub fn correct(&self, raw: [f32; 3]) -> [f32; 3] {
+        [raw[0] - self.bias[0], raw[1] - self.bias[1], raw[2] - self.bias[2]]
+    }
+}
+
+/// Steps: peaks of the linear acceleration's magnitude.
+pub struct Steps {
+    pub count: u32,
+    smooth: f32,
+    above: bool,
+    last_ns: u64,
+}
+
+impl Steps {
+    const THRESHOLD: f32 = 1.2;
+    const RESET: f32 = 0.6;
+    const MIN_INTERVAL_NS: u64 = 250_000_000;
+
+    pub const fn new() -> Self {
+        Steps { count: 0, smooth: 0.0, above: false, last_ns: 0 }
+    }
+
+    /// True when this sample completes a step.
+    pub fn update(&mut self, linear: [f32; 3], now_ns: u64) -> bool {
+        let magnitude = sqrtf(linear.iter().map(|c| c * c).sum());
+        self.smooth += 0.3 * (magnitude - self.smooth);
+        if !self.above && self.smooth > Self::THRESHOLD && now_ns > self.last_ns + Self::MIN_INTERVAL_NS {
+            self.above = true;
+            self.last_ns = now_ns;
+            self.count += 1;
+            return true;
+        }
+        if self.above && self.smooth < Self::RESET {
+            self.above = false;
+        }
+        false
+    }
+}
+
+/// Device orientation as Android numbers it: 0 portrait, 1 landscape (turned
+/// left), 2 upside down, 3 landscape (turned right); with hysteresis.
+pub fn orientation(gravity: [f32; 3], previous: u8) -> u8 {
+    let (x, y) = (gravity[0], gravity[1]);
+    if fabsf(x) < 3.0 && fabsf(y) < 3.0 {
+        return previous;
+    }
+    let candidate = if fabsf(y) > fabsf(x) {
+        if y > 0.0 { 0 } else { 2 }
+    } else if x > 0.0 {
+        1
+    } else {
+        3
+    };
+    let margin = fabsf(fabsf(x) - fabsf(y));
+    if candidate != previous && margin < 1.5 { previous } else { candidate }
+}
+
+/// Moving or still, over the last second or so.
+pub struct Motion {
+    energy: f32,
+    pub moving: bool,
+    pub since_ns: u64,
+}
+
+impl Motion {
+    pub const fn new() -> Self {
+        Motion { energy: 0.0, moving: false, since_ns: 0 }
+    }
+
+    /// True when the state changes.
+    pub fn update(&mut self, linear: [f32; 3], now_ns: u64) -> bool {
+        let magnitude = sqrtf(linear.iter().map(|c| c * c).sum());
+        self.energy += 0.05 * (magnitude - self.energy);
+        let moving = if self.moving { self.energy > 0.2 } else { self.energy > 0.5 };
+        if moving != self.moving {
+            self.moving = moving;
+            self.since_ns = now_ns;
+            return true;
+        }
+        false
+    }
+}

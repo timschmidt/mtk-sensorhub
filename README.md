@@ -25,10 +25,14 @@ kernel works with it:
   DRAM, the sensor list, enable, disable, flush, time synchronisation and data.
   The accelerometer and gyroscope reach Linux's IIO devices through the vendor
   `hf_manager` driver unchanged;
+- virtual sensors computed on the hub: gravity, linear acceleration, the game
+  rotation vector (Mahony's filter), the gyroscope's bias learned while still
+  (and the uncalibrated sensors), a step detector and counter, device
+  orientation, motion, stillness and significant motion;
 - a log, through a kernel message that the kernel prints.
 
-Not yet: the ST480 magnetometer (it answers, but not yet with data); sensor
-fusion and the virtual sensors; the SH5001's FIFO and interrupts, batching, and
+Not yet: the ST480 magnetometer (it answers, but not yet with data), and with it
+the compass-based rotation vectors; the SH5001's FIFO and interrupts, batching,
 gestures; voice wake-up and the other services MediaTek's firmware provides.
 Power: the hub sleeps between events with hardware sleep, set up as MediaTek's
 firmware does; how its consumption compares is not measured yet.
