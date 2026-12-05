@@ -22,6 +22,8 @@ const SEL_ULPOSC2: u32 = 2;
 const ENABLE: Reg = Reg(clk::BASE + 0x4);
 /// Bit 0: system clock ready; bit 1: high clock ready.
 const SAFE_ACK: Reg = Reg(clk::BASE + 0x8);
+/// Bit 0: the system clock is running.
+const SYS_STATUS: Reg = Reg(clk::BASE + 0xc);
 const DIV_SEL: Reg = Reg(clk::BASE + 0x24);
 /// Bit 1: ULPOSC2's clock to the core.
 const HIGH_CORE_CG: Reg = Reg(clk::BASE + 0x5c);
@@ -143,4 +145,81 @@ pub fn set(mhz: u32) -> bool {
 /// The clock registers, for the log.
 pub fn describe() -> [u32; 4] {
     [SW_SEL.read(), ENABLE.read(), SAFE_ACK.read(), Reg(clk::BASE + 0xc).read()]
+}
+
+static SYSTEM_USERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The system clock (26 MHz), for as long as the guard lives. The SCP's
+/// peripherals (SPI, I2C, …) run from it, and the kernel switches it off once
+/// the core runs on its oscillator: an access to a peripheral without it stalls
+/// the bus, and the core, until someone turns it back on. Like MediaTek's
+/// firmware, we count users and ask for it while there are any.
+pub struct SystemClock(());
+
+impl SystemClock {
+    pub fn request() -> Self {
+        use core::sync::atomic::Ordering;
+        let first = critical_section::with(|_| {
+            let users = SYSTEM_USERS.load(Ordering::Relaxed);
+            SYSTEM_USERS.store(users + 1, Ordering::Relaxed);
+            if users == 0 {
+                ENABLE.modify(|v| v | 1);
+            }
+            users == 0
+        });
+        if first {
+            // MediaTek's firmware waits 700 us, then for both acknowledgements.
+            time::spin_micros(700);
+            for _ in 0..1000 {
+                if SAFE_ACK.read() & 1 != 0 && SYS_STATUS.read() & 1 != 0 {
+                    break;
+                }
+                time::spin_micros(10);
+            }
+        }
+        SystemClock(())
+    }
+}
+
+impl Drop for SystemClock {
+    fn drop(&mut self) {
+        use core::sync::atomic::Ordering;
+        critical_section::with(|_| {
+            let users = SYSTEM_USERS.load(Ordering::Relaxed) - 1;
+            SYSTEM_USERS.store(users, Ordering::Relaxed);
+            if users == 0 {
+                ENABLE.modify(|v| v & !1);
+            }
+        });
+    }
+}
+
+/// Clock source of the SPI controllers: 0 system, 2 ULPOSC; bits 8-11 read
+/// back the source in use, one-hot.
+const SPI_SEL: Reg = Reg(clk::BASE + 0x4c);
+/// Clock source of the I2C controllers; MediaTek's firmware uses 3.
+const I2C_SEL: Reg = Reg(clk::BASE + 0x50);
+
+fn select(reg: Reg, value: u32) -> bool {
+    reg.write(value);
+    for _ in 0..1000 {
+        if reg.read() & 0xf00 == 0x100 << value {
+            return true;
+        }
+        time::spin_micros(1);
+    }
+    false
+}
+
+/// Clock the SPI controllers from the oscillator, as MediaTek's firmware does:
+/// the system clock may be off.
+pub fn spi_from_oscillator() -> bool {
+    select(SPI_SEL, 2)
+}
+
+/// Clock the I2C controllers as MediaTek's firmware does, and ungate them.
+pub fn i2c_clock() -> bool {
+    let ok = select(I2C_SEL, 3);
+    clk::CG.modify(|v| v | (1 << 3) | (1 << 4));
+    ok
 }

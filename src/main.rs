@@ -12,6 +12,7 @@ mod ipi;
 mod irq;
 mod power;
 mod regs;
+mod spi;
 mod system;
 mod time;
 mod watchdog;
@@ -84,6 +85,8 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
         log!(2, previous[1], "last run faulted {:x} at {:x}", previous[0], previous[1]);
     }
 
+    spawner.spawn(probe_sensors().unwrap());
+
     loop {
         let message = ipi::INBOX.receive().await;
         if !system::handle(&message).await {
@@ -92,3 +95,16 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
     }
 }
 
+
+/// Bring-up: is the SH5001 on SPI1? Its chip ID (register 0x1f) reads 0xa1.
+#[embassy_executor::task]
+async fn probe_sensors() {
+    embassy_time::Timer::after_secs(3).await;
+    let start = time::ticks();
+    let selected = clock::spi_from_oscillator();
+    let mut spi = spi::Spi::new(1, spi::Mode::Three, 32);
+    let mut buf = [0x80 | 0x1f, 0, 0];
+    let result = spi.transfer(&mut buf);
+    let took = time::ticks().wrapping_sub(start);
+    log!(10, u32::from(buf[1]), "spi1 id {:x} {:x} {:?} sel {} {}", buf[1], buf[2], result.is_ok(), selected, took);
+}

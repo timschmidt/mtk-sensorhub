@@ -101,6 +101,30 @@ enable can only be changed while the timer is stopped. Clock 0 is the 32 kHz
 clock, which runs in sleep. **tested** (Embassy's time driver runs on timers 0
 and 1).
 
+## Buses and sensors
+
+The stock firmware's tables (at `0x722c0` and `0x72aa0` in its SRAM image):
+
+| Bus | Base | DMA | Pins on the Jelly Star |
+| --- | --- | --- | --- |
+| I2C0 | `0x7002_8000` | `0x7003_1100` | GPIO 132/133 in mode 2 (`SCP_SCL0`/`SCP_SDA0`) |
+| I2C1 | `0x7002_9000` | `0x7003_1200` | not routed |
+| I2C2 | `0x7002_e000` | `0x7003_1300` | not routed |
+| SPI0 | `0x7002_a000` | | not routed |
+| SPI1 | `0x7002_b000` | | GPIO 38–41 in mode 2 (`SCP_SPI1_CK/CS/MO/MI`) |
+
+Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
+`/sys/kernel/debug/pinctrl/10005000.pinctrl-pinctrl_mtk_v2/pins`. **tested**
+(SPI1).
+
+- The SPI controllers are MediaTek's usual SPI IP (Linux's `spi-mt65xx`): FIFO
+  mode, polled, works. **tested**
+- **SH5001** (accelerometer and gyroscope) is on SPI1: register `0x1f` reads
+  `0xa1` with the read bit (`0x80`) set, in SPI mode 0 or 3. **tested**
+- The magnetometer and the light and proximity sensor are presumably on I2C0.
+  **guess**
+- Mailbox 4 belongs to the audio driver (`scp_audio_mbox@107ff000`). **seen**
+
 ## Booting
 
 See also the port's `research/scp/README.md`.
@@ -169,6 +193,22 @@ and that change alone opens the mailboxes to the application processor.
 | The SCP starts on the system clock. Once the kernel has sent the oscillator's trims it **switches that clock off**, expecting the SCP to have moved to ULPOSC2 at its default 250 MHz. If the SCP has not, it stops dead, and the kernel resets it a second later for not answering. | tested |
 | For a clock request the kernel turns its mux on, sends message 4, waits for general register 4, then turns the mux off unless the point needs a PLL (624 MHz on UNIVPLL_D4) | seen |
 | MediaTek's firmware keeps a reference count on the system clock request (`+0x4` bit 0) and waits for `+0x8` and `+0xc` bit 0 before using it | seen |
+
+### Peripheral clocks
+
+The SCP's peripherals have clock selects of their own in the clock control,
+with the same read-back as the core's (bits 8–11, one-hot):
+
+| Register | What | MediaTek's firmware | Status |
+| --- | --- | --- | --- |
+| `+0x4c` | SPI controllers: 0 system, 2 ULPOSC | 2, then waits for `0x400`; on failure it prints `[SPI-SCP] switch clk to %s Fail!` | tested |
+| `+0x50` | I2C controllers | 3, then waits for `0x800`, and sets clock gates `+0x30` bits 3 and 4 | seen |
+
+Left on the system clock, the first access to a peripheral after the kernel has
+switched that clock off **stalls the bus, and with it the core, interrupts and
+all**, until the kernel turns the clock on again: seconds, during which the
+kernel gives up on the SCP and resets it. Asking for the system clock
+(`+0x4` bit 0) does not help, since the kernel gates it upstream. **tested**
 
 ### Waiting for interrupts
 

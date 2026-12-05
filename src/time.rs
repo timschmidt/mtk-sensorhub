@@ -116,3 +116,8 @@ pub fn spin_micros(micros: u32) {
     let start = timer::current(CLOCK).read();
     while start.wrapping_sub(timer::current(CLOCK).read()) < ticks {}
 }
+
+/// The 32 kHz clock's raw count, counting up: for measuring short spans.
+pub fn ticks() -> u32 {
+    u32::MAX - timer::current(CLOCK).read()
+}
