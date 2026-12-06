@@ -506,7 +506,8 @@ resets, the core idling just after `wfi`):
 | `0x9c0` | `0x7fdf` (MPU regions enabled) | |
 | `0xbc0` | 3 | same |
 
-We now turn on ITCM and DTCM and set `mstatus` bits 23-26, which run stably.
+We now turn on ITCM and DTCM. (`mstatus` bits 23-26 ran stably too, but see
+below.)
 With clock gating, the wake fault at `0x1000` remains with these, and with
 bits 10 and 12 as well. The D-cache, the MPU layout and the extra `mie` bits
 are what remain different. **tested**
@@ -522,6 +523,17 @@ MediaTek's MPU differs from ours in two ways. It makes `0x0`-`0x1000` and
 `0xb2000`-`0xb4000` read-only, and keeps `0x5f000`-`0xb2000` (its buffers
 shared with the application processor) uncached, while caching everything
 else. **open**
+
+More wake-fault tests, each with the TCM ports on:
+- **The D-cache** on, switched on and invalidated at once with no store in
+  between (nothing we share with Linux is in the cached region): runs stably
+  without bit 7 (`MCTREN` `0x17f`); with bit 7 the same fault at `0x1000`.
+- **`mstatus` bits 23-26**: a store fault inside the trap entry, twelve stores
+  into the frame, as if they turn on the stack-limit check whose bounds
+  MediaTek's tasks keep in CSRs `0x7e1`-`0x7e6` (its context switch saves
+  them). Not set any more.
+- **`mie` causes 16, 17 and 24-31**, enabled around the gated `wfi`: no change.
+**open**
 
 ### Caches and the MPU
 

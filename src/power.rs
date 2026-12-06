@@ -81,6 +81,7 @@ const EXPERIMENT_ALWAYS_REQUEST: bool = false;
 /// Whether the last `before_sleep` took the core's clock gating off.
 static UNGATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const MCTREN_CLOCK_GATING: u32 = 1 << 7;
+const LOCAL_WAKE: u32 = 0xff03_0000;
 
 pub fn before_sleep() {
     REQUESTED.store(false, Ordering::Relaxed);
@@ -106,6 +107,11 @@ pub fn before_sleep() {
         // waits, as MediaTek's idle path has it (0x9474-0x9480).
         // SAFETY: the VIC's per-group delivery; restored in `after_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, zero") };
+        // MediaTek's firmware runs with interrupt causes 16, 17 and 24-31
+        // enabled too (mie 0xff030888): perhaps how a clock-gated core wakes.
+        // Only around the wait, with interrupts masked anyway.
+        // SAFETY: cleared in `after_sleep` before interrupts are taken again.
+        unsafe { core::arch::asm!("csrs mie, {0}", in(reg) LOCAL_WAKE) };
         // Arm the wake-up (MediaTek's 0x94c0); `on_wake` disarms it.
         WAKE_ARM.modify(|v| v | 1);
         // The I-cache seems to lose its contents in clock-gated sleep while
@@ -142,6 +148,8 @@ pub fn after_sleep() {
     } else if crate::clock::CLOCK_GATED.load(Ordering::Relaxed) {
         // SAFETY: as in `before_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, {0}", in(reg) u32::MAX) };
+        // SAFETY: as in `before_sleep`.
+        unsafe { core::arch::asm!("csrc mie, {0}", in(reg) LOCAL_WAKE) };
     }
     if REQUESTED.load(Ordering::Relaxed) {
         SLEEP_REQUEST.modify(|v| v & !1);

@@ -15,7 +15,6 @@ const C: u32 = 1 << 8;
 const B: u32 = 1 << 9;
 
 const MCTREN_ICACHE: u32 = 1 << 0;
-#[allow(dead_code)]
 const MCTREN_DCACHE: u32 = 1 << 1;
 const MCTREN_BTB: u32 = 1 << 4;
 const MCTREN_RAS: u32 = 1 << 5;
@@ -52,6 +51,8 @@ pub const FLUSH_DCACHE: u32 = 0x1c;
 pub const BARRIER_ICACHE: u32 = 0x00;
 pub const BARRIER_DCACHE: u32 = 0x10;
 
+/// Experiment: the D-cache on, as MediaTek's firmware has it.
+const DCACHE: bool = false;
 /// Experiment: MCTREN bits 10 and 12 as MediaTek's firmware has them.
 const UNKNOWN_BITS: bool = false;
 /// Experiment: run without the I-cache (deep-sleep wake faults).
@@ -81,6 +82,23 @@ pub fn init() {
         unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
     }
     csr_set!(csr::MCTREN, MCTREN_ITCM | MCTREN_DTCM);
+    if DCACHE {
+        // Switch the D-cache on and at once drop what it holds (it may hold
+        // lines of the last run, which a reset of the SCP leaves in place),
+        // with no store in between. Nothing shared with the application
+        // processor is in the cached region: the mailboxes are at 0xb3100 and
+        // the rings in DRAM.
+        // SAFETY: no stores between the two; nothing cached is dirty yet.
+        unsafe {
+            core::arch::asm!(
+                "csrs 0x7c0, {bit}",
+                "li t0, 0x18",
+                ".word (5 << 15) | 0x400f",
+                bit = in(reg) MCTREN_DCACHE,
+                out("t0") _,
+            )
+        };
+    }
     if UNKNOWN_BITS {
         csr_set!(csr::MCTREN, MCTREN_UNKNOWN);
     }

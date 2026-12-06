@@ -102,12 +102,10 @@ _loader:
     csrw mtvec, t0
     li t0, 0x2000           /* mstatus.FS: the FPU on */
     csrs mstatus, t0
-    /* MediaTek's loader sets mstatus bits 25 and 23 (0x170, 0x1a8), and its
-     * tasks run with 26 and 24 as well (initial mstatus 0x05005880; read
-     * 0x05014088 from the running firmware): unnamed, apparently feature
-     * enables with their copies saved across traps, like MIE and MPIE. */
-    li t0, 0x07800000         /* bits 23-26 */
-    csrs mstatus, t0
+    /* Not MediaTek's mstatus bits 23-26 (its loader sets 25 and 23, its tasks
+     * run with 26 and 24): with them, stores faulted inside the stack, as if
+     * they turned on the stack-limit check whose bounds MediaTek's tasks keep
+     * in CSRs 0x7e1-0x7e6. See docs/HARDWARE.md. */
     csrw fcsr, zero
 
     la t0, _sbss
