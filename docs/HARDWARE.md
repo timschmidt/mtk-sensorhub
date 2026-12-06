@@ -347,8 +347,12 @@ dead ends included. What made it work:
 afterwards (9, on `PM_POST_SUSPEND`). While masked, the hub keeps writing data
 into the ring but notifies only for wake-up sensors (wake gesture, glance,
 significant motion), so ordinary data does not wake the phone; on unmask it
-announces what accumulated. The kernel will not suspend while USB is attached,
-so this is untested on the phone. **untested**
+announces what accumulated. The kernel will not suspend while USB is attached;
+unplugged with the screen off for four minutes, the phone did not suspend
+either: wake locks held it (the modem's `ttyC0`, the display's, a USB one;
+forcing `mem` into `/sys/power/state` failed with "Operation not permitted").
+So the mask has not been exercised on the phone yet. A double chop with the
+screen off was recognised, on the third try. **untested**
 
 **Power, measured against MediaTek's firmware** (share of 20,000 samples of
 the clock select on the sleep clock, three runs each; iio-sensor-proxy and
