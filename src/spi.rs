@@ -42,6 +42,11 @@ pub enum Error {
     Timeout,
 }
 
+/// For the status log: the most polls a completed transfer needed, and
+/// transfers that never completed.
+pub static MOST_POLLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static TIMEOUTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 pub struct Spi {
     base: usize,
     n: usize,
@@ -88,12 +93,19 @@ impl Spi {
         let _ = self.reg(STATUS0).read();
         self.reg(CMD).modify(|v| v | CMD_ACT);
         let mut done = false;
+        let mut polls = 0u32;
         for _ in 0..1000 {
             if self.reg(STATUS0).read() & 0x3 != 0 {
                 done = true;
                 break;
             }
+            polls += 1;
             time::spin_micros(10);
+        }
+        if done {
+            MOST_POLLS.fetch_max(polls, core::sync::atomic::Ordering::Relaxed);
+        } else {
+            TIMEOUTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
         for chunk in buf.chunks_mut(4) {
             let word = self.reg(RX_DATA).read().to_le_bytes();

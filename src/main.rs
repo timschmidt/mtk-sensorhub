@@ -146,10 +146,17 @@ async fn status() {
         log!(
             9,
             0,
-            "drop {} stalls {} {:x}",
+            "spi polls {} timeouts {}",
+            spi::MOST_POLLS.load(core::sync::atomic::Ordering::Relaxed),
+            spi::TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed)
+        );
+        log!(
+            9,
+            0,
+            "drop {} stalls {} at {:x}",
             ipi::DROPPED.load(core::sync::atomic::Ordering::Relaxed),
             time::CLOCK_STALLS.load(core::sync::atomic::Ordering::Relaxed),
-            time::STALL_STATE.load(core::sync::atomic::Ordering::Relaxed)
+            time::STALL_AT.load(core::sync::atomic::Ordering::Relaxed)
         );
         log!(
             9,

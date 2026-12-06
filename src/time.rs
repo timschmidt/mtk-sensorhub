@@ -114,18 +114,25 @@ impl Driver for Timers {
 
 /// Wait at least `micros` microseconds without interrupts or the executor:
 /// for clock changes, where nothing else may run. Counts 32 kHz ticks.
+#[track_caller]
 pub fn spin_micros(micros: u32) {
     let ticks = micros.div_ceil(30) + 1;
     let start = timer::current(CLOCK).read();
     // Bounded: the 32 kHz count has been seen to stop (docs/HARDWARE.md,
     // "Timers"), and an unbounded wait then hangs the hub until the kernel
-    // resets it. The bound is in core cycles: 4000 per microsecond, ten times
-    // the fastest clock, so it never cuts a working wait short.
+    // resets it. The bound is in core cycles, generous: 16000 per microsecond
+    // (the cycle counter has been seen to run faster than the core's nominal
+    // clock), plus two 32 kHz ticks for the wait's rounding.
     let start_cycles = crate::csr_read!(0xb00);
-    let limit = 4000u32.saturating_mul(micros.max(1));
+    let limit = 16_000u32.saturating_mul(micros.max(1) + 60);
     while start.wrapping_sub(timer::current(CLOCK).read()) < ticks {
         if crate::csr_read!(0xb00).wrapping_sub(start_cycles) > limit {
             CLOCK_STALLS.fetch_add(1, Ordering::Relaxed);
+            let caller = core::panic::Location::caller();
+            STALL_AT.store(
+                caller.line() | (u32::from(caller.file().as_bytes().get(4).copied().unwrap_or(0)) << 24),
+                Ordering::Relaxed,
+            );
             STALL_STATE.store(
                 (timer::enable(CLOCK).read() & 0xffff) << 16 | (timer::irq_ctrl(CLOCK).read() & 0xffff),
                 Ordering::Relaxed,
@@ -137,6 +144,9 @@ pub fn spin_micros(micros: u32) {
 
 /// Waits cut short because the 32 kHz count did not move.
 pub static CLOCK_STALLS: AtomicU32 = AtomicU32::new(0);
+/// Where the last stalled wait was: its line, and in the top byte the first
+/// letter of its file's name (after "src/").
+pub static STALL_AT: AtomicU32 = AtomicU32::new(0);
 /// Timer 0's enable (high half) and interrupt control (low half) at the last.
 pub static STALL_STATE: AtomicU32 = AtomicU32::new(0);
 

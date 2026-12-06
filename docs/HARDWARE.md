@@ -447,7 +447,14 @@ dump names the hub's program counter: it was in a short busy-wait on timer 0's
 also stalls briefly around clock switches (two or three times while the hub
 starts). Busy-waits are therefore bounded by core cycles (`mcycle`, which
 counts once CSR `0xbc0` = 3, as MediaTek's start-up sets it), and the number of
-such stalls is in the status log. Polling the SPI controller's status register
+such stalls is in the status log. **Correction:** with a looser bound (the
+cycle counter runs faster than assumed) no stalls are seen at all, so the
+count's stopping is not established; the stalls first counted were the bound
+cutting normal waits short. SPI transfers complete within 4 polls and none
+time out under the same load, so a failing SPI controller is ruled out too.
+MediaTek's firmware passes the same test with no hub resets, so the resets are
+ours; but **the phone itself rebooted, or hung until restarted, with
+MediaTek's firmware as well**, so those are the port's or the kernel's. Polling the SPI controller's status register
 back to back, instead of with short waits, makes its transfers never complete.
 After the kernel resets the hub, its sensors sometimes do not come back; the
 tasks now look for their chips again every second, which helps but not always.
