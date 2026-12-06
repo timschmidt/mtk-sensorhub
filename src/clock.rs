@@ -81,6 +81,8 @@ fn ulposc2_on() -> bool {
     ready
 }
 
+/// Experiment: the longest settle times for the clocks after sleep.
+const SLOW_SETTLE: bool = false;
 const SYS_VAL: Reg = Reg(clk::BASE + 0x14);
 const HIGH_VAL: Reg = Reg(clk::BASE + 0x18);
 /// Bits 1-7: how long the core idles before it drops its voltage request.
@@ -99,8 +101,9 @@ pub fn init() {
     VREQ_CTRL.write((1 << 0) | (1 << 16));
     GENERAL_CTRL.modify(|v| v & !0x3);
     SEC_CTRL.modify(|v| v & !(1 << 4));
-    SYS_VAL.modify(|v| (v & !0x3ff) | 1);
-    HIGH_VAL.modify(|v| (v & !0x1f) | 1);
+    let (sys, high) = if SLOW_SETTLE { (0x3ff, 0x1f) } else { (1, 1) };
+    SYS_VAL.modify(|v| (v & !0x3ff) | sys);
+    HIGH_VAL.modify(|v| (v & !0x1f) | high);
     SLEEP_CTRL.modify(|v| (v & !(0x7f << 1)) | (1 << 1));
 }
 

@@ -511,6 +511,18 @@ With clock gating, the wake fault at `0x1000` remains with these, and with
 bits 10 and 12 as well. The D-cache, the MPU layout and the extra `mie` bits
 are what remain different. **tested**
 
+Also ruled out for the wake fault, each together with the matched TCM ports
+and `mstatus` bits:
+- The stack at the top of SRAM, in `0xb2000`-`0xb3000`, which MediaTek's MPU
+  keeps read-only (perhaps the "TCM tail" that EC powers down): moved to
+  `0x60000`, same fault.
+- The longest clock settle times (`+0x14` = `0x3ff`, `+0x18` = `0x1f`).
+
+MediaTek's MPU differs from ours in two ways. It makes `0x0`-`0x1000` and
+`0xb2000`-`0xb4000` read-only, and keeps `0x5f000`-`0xb2000` (its buffers
+shared with the application processor) uncached, while caching everything
+else. **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
