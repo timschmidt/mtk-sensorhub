@@ -155,10 +155,23 @@ pub mod infra {
     pub const AWAKE_UNLOCK: u32 = 1 << 1;
 }
 
+/// The kernel's general interrupts to the SCP (GIPC): it raises GIPC 4 to make
+/// the SCP halt before resetting it.
+pub mod gipc {
+    use super::Reg;
+    pub const SET: Reg = Reg(0x7002_4098);
+    pub const CLEAR: Reg = Reg(0x7002_409c);
+    pub const HALT: u32 = 1 << 16;
+}
+
 /// Interrupt numbers of the SCP.
 pub mod irq {
     pub const TIMER0: usize = 15;
+    /// Core 0's watchdog, before it resets the SCP (MediaTek's `0x7219d`).
+    pub const WATCHDOG: usize = 37;
     pub const INFRA: usize = 41;
+    /// The kernel's halt request, GIPC 4 (MediaTek's `scp_halt_isr`, `0x721a0`).
+    pub const HALT: usize = 45;
     pub const MBOX0: usize = 60;
 }
 

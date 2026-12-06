@@ -460,6 +460,48 @@ After the kernel resets the hub, its sensors sometimes do not come back; the
 tasks now look for their chips again every second, which helps but not always.
 During some of these runs the phone itself rebooted; why is not known. **open**
 
+### How the kernel resets the hub
+
+From the kernel's `scp_awake.c`, `scp_helper.c`, `scp_irq.c` and `scp_dvfs.c`,
+and MediaTek's firmware:
+
+- **Awake requests.** Before it touches the SCP, the kernel raises bit 0 of the
+  infrastructure block's `IRQ_SET` (with `0xa0`), then polls for up to
+  `scp_awake_timeout` × 10 µs (default 1 s) for the SCP to clear it. If the
+  SCP doesn't clear it in time, the kernel logs "awake … fail", raises **GIPC 4**
+  (`cfg + 0x98`, bit 16) to "force scp enter wfi", and resets the SCP with
+  reset type 1 (`RESET_TYPE_AWAKE`). Our resets under load were all of this
+  type.
+- **Halting.** Before resetting, the kernel waits up to 1 s for the core's halt
+  status (`cfg_core0 + 0x70` bit 1, set when the core is in `wfi`). It then
+  logs "SCP GPR in wfi c0:…" with general register 5. If the core never halts,
+  it logs "reset timeout", sleeps 10 s, and counts the timeout. After 30 of
+  them it panics (`BUG_ON`), but only if the device tree enables
+  `scp-recovery-wfi-detect`. The count is never cleared, so many unclean resets
+  can end in a phone reboot.
+- **MediaTek's answer.** GIPC 4 is **SCP interrupt 45**: the descriptor at
+  `0x721a0`, handler `scp_halt_isr` at `0x13fbc`. The handler makes system call
+  50, whose path ends at `0x221ea` and `0x221f8`. Those stop the watchdog, write
+  `0x34` (`CORE_RDY_TO_REBOOT`) to general registers 5 and 6, set the VIC's
+  `0x5d8` and `0x5e0` to 0, and loop on `wfi`. The start-up code clears a
+  leftover GIPC 4 (`0x7002_409c` = `0x10000`, at `0x1402e`). Interrupt 37
+  (descriptor `0x7219d`) is the watchdog's, and its handler goes the same way.
+  The descriptors are three bytes each: interrupt, group, and a flag. We now do
+  the same on interrupt 45 (`watchdog::take_halts`). **untested**
+- **Frequency changes race with the system clock.** The kernel holds 26 MHz,
+  infra and the PLL. It sends message 4 and then, every 2 ms for up to 50 tries,
+  reads general register 4 and resends the request if it doesn't show the
+  clock yet. Once it matches, the kernel releases the system clock unless the
+  operating point needs it. Our firmware handles message 4 in a task, so under
+  load it could take longer than 2 ms. A **repeated request handled after the
+  release** then parked the core on a system clock that was already off, and the
+  core stopped dead: it could no longer answer the awake request, and the next
+  thing was the reset. This fits the program counters seen in hung hubs,
+  which were in ordinary waits. `clock::set` now ignores a request for the clock
+  it already runs at (counted as "clock dups" in the status log). It also holds
+  its own request for the system clock while parked on it, and refuses to park
+  if the clock doesn't come up. **untested**
+
 ### Watchdog
 
 `0x7003_0034` reads `0x0800_0000` at start, not EC's layout (enable in bit 31,

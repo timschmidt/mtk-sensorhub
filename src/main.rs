@@ -78,6 +78,7 @@ extern "C" fn rust_start() -> ! {
     time::init();
     ipi::init();
     power::init();
+    watchdog::take_halts();
     irq::start();
     debug::stage(2);
 
@@ -166,6 +167,7 @@ async fn status() {
             sensors::magnetic::MEASUREMENTS.load(core::sync::atomic::Ordering::Relaxed)
         );
         let (synced, rings, sent, refused) = hub::status();
+        log!(9, 0, "clock dups {}", clock::DUPLICATES.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "sleep acks {} timeouts {} status {:x}", power::SLEEP_ACKS.load(core::sync::atomic::Ordering::Relaxed), power::SLEEP_TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed), regs::Reg(regs::clk::BASE + 0x9c).read());
         log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));
         log!(

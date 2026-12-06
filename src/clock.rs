@@ -137,9 +137,25 @@ pub fn set(mhz: u32) -> bool {
         log!(6, mhz, "no clock point {}", mhz);
         return false;
     };
+    use core::sync::atomic::Ordering;
+    // The kernel asks again every 2 ms until general register 4 shows the
+    // clock, and switches the system clock off as soon as it does; a repeated
+    // request handled after that must not park us on it.
+    if CURRENT_MHZ.load(Ordering::Relaxed) == mhz {
+        DUPLICATES.fetch_add(1, Ordering::Relaxed);
+        core0::gpr(3).write(mhz);
+        core0::gpr(4).write(mhz);
+        return true;
+    }
     let trim = critical_section::with(|cs| {
         system::CALIBRATION.borrow_ref(cs).iter().find(|c| u32::from(c.mhz) == mhz).map(|c| u32::from(c.trim))
     });
+    // Our own request for the system clock, for as long as we run on it.
+    let system = SystemClock::request();
+    if SYS_STATUS.read() & 1 == 0 {
+        log!(6, mhz, "no system clock for {} MHz", mhz);
+        return false;
+    }
     critical_section::with(|_| {
         // Park on the system clock: the kernel keeps it on while it asks.
         DIV_SEL.write(0);
@@ -165,19 +181,19 @@ pub fn set(mhz: u32) -> bool {
                 PERIPHERALS_ON_OSCILLATOR.store(spi && i2c, core::sync::atomic::Ordering::Relaxed);
             }
         }
+        CURRENT_MHZ.store(mhz, Ordering::Relaxed);
         core0::gpr(3).write(mhz);
         core0::gpr(4).write(mhz);
     });
-    log!(
-        6,
-        mhz,
-        "clock {} MHz sel {:x} on {:x}",
-        mhz,
-        SW_SEL.read(),
-        ON_CTRL.read()
-    );
+    drop(system);
+    log!(6, mhz, "clock {} MHz sel {:x} on {:x}", mhz, SW_SEL.read(), ON_CTRL.read());
     true
 }
+
+/// The operating point we run at (0 until the first), and repeated requests
+/// for it.
+static CURRENT_MHZ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static DUPLICATES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// The clock registers, for the log.
 pub fn describe() -> [u32; 4] {
