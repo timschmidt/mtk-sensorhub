@@ -17,9 +17,10 @@ kernel works with it:
 - start-up, the loader layout the bootloader insists on, interrupts, timers and
   Embassy's executor and time driver;
 - the mailboxes and the kernel's message layout, the "ready" and "awake"
-  handshakes, sleep control, the oscillator calibration and clock scaling on
+  handshakes, the halt the kernel asks for before it resets the hub, sleep control, the oscillator calibration and clock scaling on
   the hub's own low-power oscillator (250 and 330 MHz, as the kernel asks);
-- the SPI and I2C controllers; the SH5001 accelerometer and gyroscope on SPI1,
+- the SPI and I2C controllers; the SH5001 accelerometer and gyroscope on SPI1
+  (read in batches from its FIFO),
   the STK3A light and proximity sensor and the ST480 magnetometer on I2C0;
 - the kernel's sensor protocol (MediaTek's "sensorhub 2.0"): its rings in shared
   DRAM, the sensor list, enable, disable, flush, time synchronisation and data.
@@ -38,7 +39,7 @@ kernel works with it:
 
 Not yet: deep sleep (the hub waits in `wfi` but never reaches the sleep clock,
 where MediaTek's firmware spends 99 % of its idle time; see docs/HARDWARE.md,
-"Deep sleep"); the SH5001's FIFO and interrupts; voice wake-up and the other
+"Deep sleep"); the SH5001's interrupts; voice wake-up and the other
 services MediaTek's firmware provides.
 
 What we know about the hardware, and how we know it, is in

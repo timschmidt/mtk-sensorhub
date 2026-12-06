@@ -453,7 +453,8 @@ count's stopping is not established; the stalls first counted were the bound
 cutting normal waits short. SPI transfers complete within 4 polls and none
 time out under the same load, so a failing SPI controller is ruled out too.
 MediaTek's firmware passes the same test with no hub resets, so the resets are
-ours; but **the phone itself rebooted, or hung until restarted, with
+ours (**resolved**: repeated clock requests, see "How the kernel resets the
+hub"); but **the phone itself rebooted, or hung until restarted, with
 MediaTek's firmware as well**, so those are the port's or the kernel's. Polling the SPI controller's status register
 back to back, instead of with short waits, makes its transfers never complete.
 After the kernel resets the hub, its sensors sometimes do not come back; the
@@ -500,7 +501,10 @@ and MediaTek's firmware:
   which were in ordinary waits. `clock::set` now ignores a request for the clock
   it already runs at (counted as "clock dups" in the status log). It also holds
   its own request for the system clock while parked on it, and refuses to park
-  if the clock doesn't come up. **untested**
+  if the clock doesn't come up. **tested**: before the fix the stress test
+  below failed most of its reads and reset the hub every few minutes. After
+  it, 220 rounds (8580 reads over 11 minutes) all passed with no resets, and
+  399 repeated requests were ignored.
 
 ### Watchdog
 
