@@ -342,6 +342,14 @@ dead ends included. What made it work:
    at most 100 ms, since the kernel stops waiting for it after that.
    **tested**
 
+**Suspend.** Around system suspend the kernel masks notifications
+(`SENS_COMM_CTRL_MASK_NOTIFY_CMD`, 8, on `PM_SUSPEND_PREPARE`) and unmasks them
+afterwards (9, on `PM_POST_SUSPEND`). While masked, the hub keeps writing data
+into the ring but notifies only for wake-up sensors (wake gesture, glance,
+significant motion), so ordinary data does not wake the phone; on unmask it
+announces what accumulated. The kernel will not suspend while USB is attached,
+so this is untested on the phone. **untested**
+
 **Power, measured against MediaTek's firmware** (share of 20,000 samples of
 the clock select on the sleep clock, three runs each; iio-sensor-proxy and
 jellystar-iio unloaded; sensors enabled through `/dev/hf_manager` at 20 ms,

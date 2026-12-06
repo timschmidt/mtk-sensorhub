@@ -67,6 +67,9 @@ pub mod sensor {
 }
 
 mod ctrl {
+    /// While the system suspends: no notifications but for wake-up sensors.
+    pub const MASK_NOTIFY: u8 = 8;
+    pub const UNMASK_NOTIFY: u8 = 9;
     pub const DISABLE: u8 = 0;
     pub const ENABLE: u8 = 1;
     pub const FLUSH: u8 = 2;
@@ -340,6 +343,9 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
     };
     SENT.fetch_add(1, Ordering::Relaxed);
     LATEST_WP.store(wp, Ordering::Relaxed);
+    if is_wake_up(sensor_type) {
+        WAKE_PENDING.store(true, Ordering::Relaxed);
+    }
     if BURST.load(Ordering::Relaxed) && action == action::DATA {
         PENDING_WP.store(wp, Ordering::Relaxed);
         PENDING_TYPE.store(u32::from(sensor_type), Ordering::Relaxed);
@@ -395,6 +401,17 @@ static LATEST_WP: AtomicU32 = AtomicU32::new(u32::MAX);
 static ANNOUNCED_WP: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Notifications not sent because a later one had already covered them.
 pub static NOTIFY_SKIPPED: AtomicU32 = AtomicU32::new(0);
+/// Whether the kernel has masked notifications (system suspend).
+static NOTIFY_MASKED: AtomicBool = AtomicBool::new(false);
+/// A wake-up sensor's item is in the ring, not yet announced.
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+/// Notifications held back while masked.
+pub static MASKED_NOTIFIES: AtomicU32 = AtomicU32::new(0);
+
+/// Sensors that wake the system: gestures and significant motion.
+fn is_wake_up(sensor_type: u8) -> bool {
+    matches!(sensor_type, sensor::WAKE_GESTURE | sensor::GLANCE_GESTURE | sensor::SIGNIFICANT_MOTION)
+}
 
 /// Tell the kernel how far the data ring is written. The kernel reads from
 /// its position up to the one we name, wrapping round; a position older than
@@ -404,6 +421,13 @@ pub static NOTIFY_SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// clock filter needs, are taken only when the mailbox takes the message, and
 /// a position already announced is not sent again.
 async fn notify_data(sensor_type: u8) {
+    // While the system suspends (the kernel masks notifications before, and
+    // unmasks them after), data waits in the ring and only wake-up sensors
+    // wake the application processor, as with MediaTek's firmware.
+    if NOTIFY_MASKED.load(Ordering::Relaxed) && !is_wake_up(sensor_type) && !WAKE_PENDING.load(Ordering::Relaxed) {
+        MASKED_NOTIFIES.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     loop {
         let wp = LATEST_WP.load(Ordering::Relaxed);
         if wp == u32::MAX || wp == ANNOUNCED_WP.load(Ordering::Relaxed) {
@@ -419,6 +443,7 @@ async fn notify_data(sensor_type: u8) {
         if ipi::try_send(ipi::id::SENSOR_NOTIFY_OUT, &words).is_ok() {
             SEQUENCE.fetch_add(1, Ordering::Relaxed);
             ANNOUNCED_WP.store(wp, Ordering::Relaxed);
+            WAKE_PENDING.store(false, Ordering::Relaxed);
             return;
         }
         embassy_time::Timer::after_micros(200).await;
@@ -519,6 +544,14 @@ async fn control(message: &Message) {
                 }
                 0
             }
+            ctrl::MASK_NOTIFY => {
+                NOTIFY_MASKED.store(true, Ordering::Relaxed);
+                0
+            }
+            ctrl::UNMASK_NOTIFY => {
+                NOTIFY_MASKED.store(false, Ordering::Relaxed);
+                0
+            }
             _ => {
                 log!(22, u32::from(command), "ctrl {} type {}", command, sensor_type);
                 0
@@ -526,6 +559,10 @@ async fn control(message: &Message) {
         }
     };
     ack(sequence, sensor_type, command, result).await;
+    if command == ctrl::UNMASK_NOTIFY {
+        // What was written while the kernel slept.
+        notify_data(0).await;
+    }
 }
 
 async fn ack(sequence: u8, sensor_type: u8, command: u8, result: i8) {
