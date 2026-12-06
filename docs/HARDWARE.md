@@ -376,6 +376,15 @@ writes of `1 << n` to CSR `0x5c0`, each followed by three `nop`s, at `0x4496`
 and `0x44f0`, raise a software interrupt in group n: FreeRTOS's yield, not wake
 configuration.) **open**
 
+MediaTek's idle path writes the VIC banks through small accessors (`0x23cf8`:
+`0x5e8 + n`; `0x23d52`: reads `0x5d0 + n`; `0x23db0`: `0x5e0 + n`; `0x23e0a`
+and `0x23e92`: `0x5d8 + n`). Just before sleeping it sets `0x5d8` = 2 and
+`0x5e0` = 0, and on its way back `0x5e0` = `0x3fff`. Running with `0x5d8` = 2
+and `0x5e0` = 0 permanently (and bit 7): the timer's interrupts (16) still
+arrive, but the mailboxes' and the "awake" one (41) no longer do, though all
+are in the same group, so the hub never hears the kernel and is reset. Their
+meaning is therefore not simply "group mask" and "group wakes". **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
