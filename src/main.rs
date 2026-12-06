@@ -199,11 +199,7 @@ async fn status() {
             log!(9, 0, "sw d {} {} {} {} {} {}", l(&D, 0), l(&D, 1), l(&D, 2), l(&D, 3), l(&D, 4), l(&D, 5));
         }
         log!(9, 0, "imu resets {} o1 {}", sensors::imu::MODULE_RESETS.load(core::sync::atomic::Ordering::Relaxed), u8::from(sensors::imu::OSCILLATOR_O1.load(core::sync::atomic::Ordering::Relaxed)));
-        for k in 0..4 {
-            let r = |i: usize| sensors::light::REGS_BEFORE[i].load(core::sync::atomic::Ordering::Relaxed);
-            log!(9, k as u32, "stk {:x} {:08x}{:08x}", k * 8, r(2 * k), r(2 * k + 1));
-        }
-        log!(9, 0, "ch {:08x}{:08x}", sensors::light::CHANNELS[0].load(core::sync::atomic::Ordering::Relaxed), sensors::light::CHANNELS[1].load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "als gain {} ct {}", sensors::light::GAIN.load(core::sync::atomic::Ordering::Relaxed), sensors::light::CROSSTALK.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "cali {} cfg {}", calibration::MEASURED.load(core::sync::atomic::Ordering::Relaxed), calibration::CONFIGURED.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "kept {}", sensors::imu::WATCH_KEPT.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "watched {} woken {} {:x}", sensors::imu::WATCHES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WOKEN.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WATCH_STATE.load(core::sync::atomic::Ordering::Relaxed));

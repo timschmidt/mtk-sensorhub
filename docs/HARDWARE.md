@@ -169,12 +169,10 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   (control, address, status, FIFO clear, lengths, then the bytes): filled before
   `CONTROL` is written, the FIFO keeps sending the first byte it ever held.
   **tested**
-- **STK3A** (product ID `0x52` at `0x3e`): state `0x00`, light control `0x02`,
-  flags `0x10` (bit 7 a new light result, bit 6 a new proximity one), proximity
-  `0x11`–`0x12`, light **`0x15`–`0x16`** (not `0x13` as in Sensortek's STK3x
-  drivers), big-endian. The light control comes up as `0x05`, an integration
-  too long for a reading; `0x39` gives about 1.15 lux per count against
-  MediaTek's firmware in the same light. **tested**
+- **STK3A** (product ID `0x52` at `0x3e`): see "STK3A as MediaTek's firmware
+  drives it" below. An earlier reading of ours took the light from
+  `0x15`-`0x16`, which is the clear channel, and scaled it against MediaTek's
+  firmware once; the ratio drifted 3-5 times with the light's spectrum.
 - **ST480** ("st480ms" in MediaTek's firmware): plain register access, not
   the MLX90393-style commands of Senodia's Android driver. ID `98 ba` at
   `0x0a`; writing `1` to `0x10` starts one measurement, writing `0` to `0x31`
@@ -410,8 +408,9 @@ tried on the phone:
   and calibration both subtract. `CALI` answers only once the gyroscope runs.
 - **Magnetometer.** `CONFIG` (bias 3, calibration 6) has no effect on the
   data; `CALI` gets no answer; `SELF_TEST` answers 0.
-- **Light.** `CONFIG` is one word c, and the light becomes raw × 500 / c: a
-  reading taken under 500 lux. `CALI` reports the raw reading and applies it.
+- **Light.** `CONFIG` is one word c, and the light becomes lux × 500 / c, c
+  being the reading (in counts at gain 256) under 500 lux. `CALI` reports the
+  reading and applies it.
 - **Proximity.** `CONFIG` is the near and far thresholds; `CALI` reports them
   (2000, 1800).
 - `SELF_TEST` answers only for the magnetometer.
@@ -424,6 +423,33 @@ delivers). The calibration applies before everything else, as Android has it
 Tried with the same probes: accelerometer `CALI` (-1263, 181, 836) and then
 (-6, 4, 9814); gyroscope `CALI` (61, -124, 71) and then zero; light `CALI` and
 then 500 lux; configs shift the data as MediaTek's do. **tested**
+
+**STK3A as MediaTek's firmware drives it.** Read from its "stk3abx" driver,
+which sits at odd offsets (`0xcfb53`-`0xd2a0f`) where a straight disassembly of
+the image falls out of step, and matched:
+
+- **Set-up.** Software reset (`0x80` = 0, 30 ms). Light: `0x02` = `0x55` (gain
+  256, 100 ms integration), `0x4e` gain bits `0x70` = `0x50`, `0xdb` &= `~0xcc`,
+  `0xe1` |= `0x10`. Proximity: `0x01` = `0x54`, `0x03` (LED) = `0x30`, `0x05`
+  (wait) = `0x40`, `0x0f` low nibble 0, `0xa0` |= `0x10`, `0x81` high nibble
+  `0xa`. The chip keeps its state through our resets, like the IMU.
+- **Light.** The light channel is `0x13`-`0x14` (big-endian), the clear one
+  `0x15`-`0x16`. Lux is the light channel × 256 / gain, where at gain 256 a
+  count is about a lux; the clear channel only steers the gain, which steps
+  through 1, 4, 16, 64, 256: down when either channel passes 30000, up when
+  both are at most 499, each change followed by `0x5f` = 1 and 30 ms. Gain 256
+  again at each enable. Calibration c is in those gain-256 counts, under 500
+  lux. Against MediaTek's firmware two minutes apart, after: 284 lux against
+  289. **tested**
+- **Proximity.** Data `0x11`-`0x12`. Fast start (`0x47` = `0x33`, `0x46` = 1)
+  for three readings. Thresholds start at 14200/13700 and follow the reading
+  at rest: once readings have spanned 201 counts the lowest becomes the
+  reading at rest, near 2200 above it and far again 1700 above it; while far,
+  four steady readings lower than it lower it; while near, a reading 6001
+  above it raises the thresholds once (6600, 5100). Its calibration takes three
+  readings at rest (failing above 13000 or spread over 40) and puts the
+  thresholds 2200 and 1700 above the highest. Lying on the desk it reads 0.
+  Near by hand: **untried**.
 
 **The sensor lists compared.** Enabling each type from 1 to 79 through
 `/dev/hf_manager` (the kernel refuses types the hub did not list): MediaTek's

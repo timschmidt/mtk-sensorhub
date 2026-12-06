@@ -4,8 +4,9 @@
 //! - `CONFIG` sets it. Accelerometer: bias (3 words, unused) and calibration (3),
 //!   subtracted from the data, in mm/s². Gyroscope: bias (3) and calibration
 //!   (3), both subtracted, then temperature (6, kept). Magnetometer: bias (3)
-//!   and calibration (6), kept only. Light: one word c, lux × 500 / c (a
-//!   reading under 500 lux), 0 for none. Proximity: the near and far thresholds.
+//!   and calibration (6), kept only. Light: one word c, lux × 500 / c (the
+//!   counts at gain 256 under 500 lux), 0 for none. Proximity: the near and far
+//!   thresholds.
 //! - `CALI` measures it, applies it at once and reports it (`CALI_ACTION`):
 //!   the accelerometer's mean minus (0, 0, g), lying flat; the gyroscope's
 //!   mean, lying still; the light's raw reading; the proximity's thresholds.
@@ -23,11 +24,13 @@ const ZERO: AtomicI32 = AtomicI32::new(0);
 pub static ACC: [AtomicI32; 3] = [ZERO; 3];
 /// Gyroscope bias plus calibration, in the data's units.
 pub static GYRO: [AtomicI32; 3] = [ZERO; 3];
-/// Light: the reading under 500 lux (0: none).
+/// Light: the reading under 500 lux, in counts at gain 256 (0: none), as
+/// MediaTek's firmware keeps it.
 pub static LIGHT: AtomicI32 = AtomicI32::new(0);
-/// Proximity thresholds, in counts: near above, far again below.
-pub static NEAR: AtomicI32 = AtomicI32::new(400);
-pub static FAR: AtomicI32 = AtomicI32::new(360);
+/// Proximity thresholds, in counts: near above, far again below. MediaTek's
+/// defaults until the reading at rest is known (see `sensors::light`).
+pub static NEAR: AtomicI32 = AtomicI32::new(14200);
+pub static FAR: AtomicI32 = AtomicI32::new(13700);
 /// The magnetometer's calibration, kept for the kernel as MediaTek's does.
 pub static MAG: [AtomicI32; 9] = [ZERO; 9];
 
@@ -98,11 +101,11 @@ pub fn take(sensor_type: u8) -> bool {
     REQUESTED.fetch_and(!(1 << sensor_type), Ordering::Relaxed) & (1 << sensor_type) != 0
 }
 
-/// Light in lux × 1000, calibrated: the calibration is the raw reading (lux
-/// × 1000) under 500 lux.
-pub fn lux(raw_milli: i32) -> i32 {
+/// Light in lux × 1000 from counts at gain 256 (about a lux each), calibrated
+/// as MediaTek's firmware does: × 500 / the counts under 500 lux.
+pub fn lux(counts: i32) -> i32 {
     match LIGHT.load(Ordering::Relaxed) {
-        c if c > 0 => (i64::from(raw_milli) * 500_000 / i64::from(c)) as i32,
-        _ => raw_milli,
+        c if c > 0 => (i64::from(counts) * 500_000 / i64::from(c)) as i32,
+        _ => counts.saturating_mul(1000),
     }
 }
