@@ -177,9 +177,14 @@ impl Sh5001 {
     /// The detectors that fired since the last call (`int::*`); reading
     /// releases the latch.
     pub fn take_interrupts(&mut self) -> Result<u16, spi::Error> {
-        let mut status = [0u8; 2];
+        Ok(self.take_interrupts_detail()? as u16)
+    }
+
+    /// All four status bytes (`INT_STA0`-`INT_STA3`), the first in the low byte.
+    pub fn take_interrupts_detail(&mut self) -> Result<u32, spi::Error> {
+        let mut status = [0u8; 4];
         self.read(reg::INT_STA0, &mut status)?;
-        Ok(u16::from(status[1]) << 8 | u16::from(status[0]))
+        Ok(u32::from_le_bytes(status))
     }
 
     pub fn id(&mut self) -> Result<u8, spi::Error> {

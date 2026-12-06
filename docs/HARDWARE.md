@@ -782,12 +782,24 @@ data-ready bits, FIFO watermark, significant motion and the tap engine
   the FIFO keeps 110 Hz with `FIFO_CONF4` = `0x90`: bit 7 enables the
   accelerometer's downsampling, bits 4-6 = 1 a quarter) and the tap engine
   enabled (bit 13), single taps register: 7 interrupts for 10 taps in one
-  round, though only 2 in the next. The chip never reported a double tap, and
-  pairing single taps in firmware (100-700 ms apart) found none: the engine
-  seems to hold single taps back while it waits out its own double-tap
-  window, whose registers (`0x51`-`0x53`) are not understood. Streaming is
-  unaffected by the faster rate. Double tap (`GLANCE_GESTURE`) stays unlisted.
-  **open**
+  round, though only 2 in the next.
+
+  With every tap interrupt logged with all four status bytes (`INT_STA0`-`3`,
+  `0x16`-`0x19`), by hand on the table: five single taps on the screen and
+  five on the edge, ten reports; `INT_STA2` and `INT_STA3` stayed zero, so
+  they carry no tap axis or sign. Of five double taps, three gave two
+  single-tap reports **489-490 ms apart every time**, and two gave one. No
+  finger is that regular: the second report waits on the chip. With the
+  double-tap window (`0x53`, in 2 ms) halved to 250 ms, the pair came 293 ms
+  apart, so the window sets it, but only one double tap in eight gave a pair.
+  The chip's own double-tap bit never fired in either. So the engine sees the
+  second tap only sometimes and reports it when its window ends, as a single
+  tap. The hub pairs single taps 100-700 ms apart; at the 500 ms window that
+  catches about three double taps in five, and single taps 3 s apart never
+  pair. Double tap (`GLANCE_GESTURE`, type 24) is listed on that footing;
+  while it is on the hub stays 99.7 % on its sleep clock (the IMU watches).
+  Why the engine misses second taps (`TAP_DURATION` `0x51` and
+  `TAP_LATENCY` `0x52` are untried) is **open**; the pairing is **tested**.
 - Orientation, high-g, low-g, inactivity and significant motion are
   configurable the same way and not yet used. **open**
 

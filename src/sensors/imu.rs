@@ -225,10 +225,14 @@ async fn check_flat(imu: &mut Sh5001) {
 
 /// Report what the SH5001's detectors saw; returns the interrupts that fired.
 async fn serve_detectors(imu: &mut Sh5001) -> u16 {
-    let fired = imu.take_interrupts().unwrap_or(0);
+    let detail = imu.take_interrupts_detail().unwrap_or(0);
+    let fired = detail as u16;
     FIRED.fetch_or(u32::from(fired), Ordering::Relaxed);
     crate::eint::rearm(IMU_EINT);
     let now = hub::now_ns();
+    if fired & (sh5001::int::SINGLE_TAP | sh5001::int::DOUBLE_TAP | sh5001::int::TAP) != 0 {
+        crate::log!(40, detail, "tap {:x} at {}", detail, (now / 1_000_000) as u32);
+    }
     // A double tap: the chip's own, or two of its single taps 100-700 ms
     // apart (its double-tap timing has not been worked out).
     let mut double = fired & sh5001::int::DOUBLE_TAP != 0;

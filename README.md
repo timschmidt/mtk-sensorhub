@@ -48,8 +48,8 @@ kernel works with it:
   MediaTek's firmware serves it;
 - a log, through a kernel message that the kernel prints.
 
-Not yet: taps at the IMU's rate; voice wake-up and the other
-services MediaTek's firmware provides.
+Not yet: a dependable double tap (about three in five are caught); voice
+wake-up and the other audio services MediaTek's firmware provides.
 
 What we know about the hardware, and how we know it, is in
 [docs/HARDWARE.md](docs/HARDWARE.md): none of it is documented by MediaTek.

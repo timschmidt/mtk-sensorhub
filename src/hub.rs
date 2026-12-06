@@ -51,9 +51,9 @@ pub mod sensor {
     pub const STEP_COUNTER: u8 = 19;
     pub const GEOMAGNETIC_ROTATION_VECTOR: u8 = 20;
     pub const WAKE_GESTURE: u8 = 23;
-    /// Reported for a double tap, detected by the SH5001 itself; not listed,
-    /// since taps are not detected reliably at the IMU's 125 Hz (see
-    /// docs/HARDWARE.md).
+    /// Reported for a double tap: two of the SH5001's single taps paired on
+    /// the hub (its own double-tap report never fires). About three double
+    /// taps in five are caught; see docs/HARDWARE.md, "Taps".
     pub const GLANCE_GESTURE: u8 = 24;
     pub const DEVICE_ORIENTATION: u8 = 27;
     pub const STATIONARY_DETECT: u8 = 29;
@@ -215,7 +215,7 @@ pub mod gesture {
     pub const DOUBLE_CHOP: i32 = 1;
 }
 
-const SENSORS: [Info; 23] = [
+const SENSORS: [Info; 24] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
@@ -239,6 +239,7 @@ const SENSORS: [Info; 23] = [
     virt(sensor::WAKE_GESTURE, 1),
     Info { sensor_type: sensor::FREEFALL, gain: 1, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::FLAT, gain: 1, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::GLANCE_GESTURE, gain: 1, name: b"sh5001", vendor: b"senodia" },
 ];
 
 pub fn now_ns() -> u64 {
