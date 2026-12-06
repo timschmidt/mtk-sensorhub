@@ -189,6 +189,7 @@ async fn status() {
         log!(9, 0, "eint {} seen {:x}", eint::COUNT.load(core::sync::atomic::Ordering::Relaxed), eint::SEEN.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "clock unstable {}", time::UNSTABLE_READS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "detected {} fired {:x}", sensors::imu::DETECTED.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::FIRED.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "tilt {} {} {}", fusion::TILT_STEPS.load(core::sync::atomic::Ordering::Relaxed), fusion::TILT_WINDOWS.load(core::sync::atomic::Ordering::Relaxed), fusion::TILT_MIN_COS_X1000.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "kept {}", sensors::imu::WATCH_KEPT.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "watched {} woken {} {:x}", sensors::imu::WATCHES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WOKEN.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WATCH_STATE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "deep wakes {}", power::DEEP_WAKES.load(core::sync::atomic::Ordering::Relaxed));

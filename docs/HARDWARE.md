@@ -389,7 +389,13 @@ Type 22, Android's tilt detector, was missing until this comparison: a
 wake-up event when gravity's direction, averaged over 2 s (sliding in half
 seconds), has turned 35° since enabling or the last event. Computed from the
 FIFO like the other event sensors, so the IMU watches while the phone lies
-still. No events in 30 s lying still. **tested** (a tilt by hand: **untried**)
+still. No events in 30 s lying still. By hand, flat and upright in turn, held
+8 s each (four changes, plus picking the phone up and putting it down): 11
+events. A 90° turn gives one or two, since the 2 s average passes 35° on its
+way and the next 35° are counted from there, as Android defines it. A first
+try gave none: it ran outside the capture. A test build that began from a
+sideways reference fired on a phone lying flat, which separated the detector
+and its delivery from the motion. **tested**
 
 **iio-sensor-proxy's polling.** The proxy reads the accelerometer through
 `jellystar-iio`'s raw files about twice a second, each read one enable and

@@ -312,6 +312,12 @@ impl Motion {
     }
 }
 
+/// For the status log: half-second steps, windows compared, and the
+/// smallest cosine of a turn seen (times 1000).
+pub static TILT_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static TILT_WINDOWS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static TILT_MIN_COS_X1000: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(1000);
+
 /// Android's tilt detector: an event when the direction of gravity, averaged
 /// over the last 2 s, has turned by 35° or more since the sensor was enabled
 /// or since the last event. The average slides in steps of half a second.
@@ -363,6 +369,7 @@ impl Tilt {
         self.bucket = (self.bucket + 1) % 4;
         self.bucket_start = now_ns;
         let window = self.filled == 4;
+        TILT_STEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let mut average = [0.0f32; 3];
         let n: u32 = self.counts.iter().sum();
         for b in &self.buckets {
@@ -387,6 +394,8 @@ impl Tilt {
             }
             Some(r) => {
                 let cos = r.iter().zip(direction).map(|(a, b)| a * b).sum::<f32>();
+                TILT_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                TILT_MIN_COS_X1000.fetch_min((cos * 1000.0) as i32, core::sync::atomic::Ordering::Relaxed);
                 if cos <= Self::COS_TURN {
                     self.reference = Some(direction);
                     true
