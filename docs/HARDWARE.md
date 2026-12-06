@@ -428,6 +428,22 @@ notification (`hub::begin_burst`). While Linux reads sensors, the kernel also
 switches the hub's clock between 250 and 330 MHz every 10-50 ms (logged as
 `clock N MHz`), each a full oscillator reprogramming. **tested**
 
+### Hangs under load
+
+Reading every sensor over and over from Linux (enable, one sample, disable,
+13 sensors) makes the hub stop answering about once in a few minutes, and the
+kernel resets it (`scp_reset_type 1`, "SCP GPR in wfi"). The kernel's crash
+dump names the hub's program counter: it was in a short busy-wait on timer 0's
+32 kHz count during an SPI transfer, and the **count had stopped**. The count
+also stalls briefly around clock switches (two or three times while the hub
+starts). Busy-waits are therefore bounded by core cycles (`mcycle`, which
+counts once CSR `0xbc0` = 3, as MediaTek's start-up sets it), and the number of
+such stalls is in the status log. Polling the SPI controller's status register
+back to back, instead of with short waits, makes its transfers never complete.
+After the kernel resets the hub, its sensors sometimes do not come back; the
+tasks now look for their chips again every second, which helps but not always.
+During some of these runs the phone itself rebooted; why is not known. **open**
+
 ### Watchdog
 
 `0x7003_0034` reads `0x0800_0000` at start, not EC's layout (enable in bit 31,

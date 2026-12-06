@@ -209,7 +209,7 @@ pub struct Message {
 }
 
 /// Messages from the kernel, in order of arrival.
-pub static INBOX: Channel<CriticalSectionRawMutex, Message, 16> = Channel::new();
+pub static INBOX: Channel<CriticalSectionRawMutex, Message, 32> = Channel::new();
 /// Messages dropped because the inbox was full.
 pub static DROPPED: AtomicU32 = AtomicU32::new(0);
 

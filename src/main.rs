@@ -95,6 +95,11 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
     debug::stage(4);
     log!(1, watchdog_found, "mtk-sensorhub {} wdt {:x}", env!("CARGO_PKG_VERSION"), watchdog_found);
     log!(1, 0, "MCTREN at start {:x}", STARTING_MCTREN.load(core::sync::atomic::Ordering::Relaxed));
+    {
+        let c0 = csr_read!(0xb00);
+        time::spin_micros(100);
+        log!(1, 0, "mcycle in 100 us: {}", csr_read!(0xb00).wrapping_sub(c0));
+    }
     if previous[0] >> 16 == 0xdead {
         log!(2, previous[1], "last run faulted {:x} at {:x}", previous[0], previous[1]);
     }
@@ -138,6 +143,14 @@ async fn status() {
             }
         }
         log!(9, 0, "irq/s {:?}", top);
+        log!(
+            9,
+            0,
+            "drop {} stalls {} {:x}",
+            ipi::DROPPED.load(core::sync::atomic::Ordering::Relaxed),
+            time::CLOCK_STALLS.load(core::sync::atomic::Ordering::Relaxed),
+            time::STALL_STATE.load(core::sync::atomic::Ordering::Relaxed)
+        );
         log!(
             9,
             0,

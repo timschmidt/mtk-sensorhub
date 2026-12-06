@@ -44,6 +44,9 @@ fn start(n: usize, ticks: u32) {
 }
 
 pub fn init() {
+    // As MediaTek's start-up (0x24412): CSR 0xbc0 = 3 after clearing the cycle
+    // and instruction counters; it appears to let them count.
+    crate::csr_write!(0xbc0, 3);
     clk::CG.modify(|v| v | clk::CG_TIMER_MCLK | clk::CG_TIMER_BCLK);
     for n in [CLOCK, ALARM] {
         stop(n);
@@ -114,8 +117,28 @@ impl Driver for Timers {
 pub fn spin_micros(micros: u32) {
     let ticks = micros.div_ceil(30) + 1;
     let start = timer::current(CLOCK).read();
-    while start.wrapping_sub(timer::current(CLOCK).read()) < ticks {}
+    // Bounded: the 32 kHz count has been seen to stop (docs/HARDWARE.md,
+    // "Timers"), and an unbounded wait then hangs the hub until the kernel
+    // resets it. The bound is in core cycles: 4000 per microsecond, ten times
+    // the fastest clock, so it never cuts a working wait short.
+    let start_cycles = crate::csr_read!(0xb00);
+    let limit = 4000u32.saturating_mul(micros.max(1));
+    while start.wrapping_sub(timer::current(CLOCK).read()) < ticks {
+        if crate::csr_read!(0xb00).wrapping_sub(start_cycles) > limit {
+            CLOCK_STALLS.fetch_add(1, Ordering::Relaxed);
+            STALL_STATE.store(
+                (timer::enable(CLOCK).read() & 0xffff) << 16 | (timer::irq_ctrl(CLOCK).read() & 0xffff),
+                Ordering::Relaxed,
+            );
+            return;
+        }
+    }
 }
+
+/// Waits cut short because the 32 kHz count did not move.
+pub static CLOCK_STALLS: AtomicU32 = AtomicU32::new(0);
+/// Timer 0's enable (high half) and interrupt control (low half) at the last.
+pub static STALL_STATE: AtomicU32 = AtomicU32::new(0);
 
 /// The 32 kHz clock's raw count, counting up: for measuring short spans.
 pub fn ticks() -> u32 {
