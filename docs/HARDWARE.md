@@ -459,6 +459,18 @@ word and keeps it, so the core faults on the cached line again and again.
 How MediaTek's firmware, which runs with the caches on, avoids this is still
 unknown. **open**
 
+**MediaTek's wake protocol** (sleep set-up `0x990c`-`0x9a1c`, deep-sleep path
+`0x94c0`, interrupt handler `0x9bd4`): clock control `+0xf0` bit 0 is clear
+while running. It is set just before deep sleep, and cleared by the clock
+controller's interrupt after waking (SCP interrupt 42, group 1, descriptor
+`0x721d9`). The handler also sets `+0xf8` bit 0, as the set-up does once. The
+set-up also clears `+0x40` bits 0-1, writes `+0xa0` = 1, clears `+0x20` bit 8,
+waits on a status with a timeout, and pulses `+0x20` bit 0 off and on. Our
+earlier copy left `+0xf0` bit 0 set for good, read from a snapshot taken while
+MediaTek's firmware slept. The firmware now follows the protocol when
+`clock::DEEP_SLEEP` is on. Tried with bit 7: the same fault at `0x1000`, three
+resets in a minute, still 0 % on the sleep clock. **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,

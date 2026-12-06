@@ -44,6 +44,22 @@ fn on_infra() {
 
 pub fn init() {
     irq::enable(irqn::INFRA, on_infra);
+    irq::enable(irqn::CLOCK, on_wake);
+}
+
+/// Clock control `+0xf0` bit 0, armed before deep sleep; `+0xf8` bit 0
+/// enables (and acknowledges) the wake-up interrupt.
+const WAKE_ARM: crate::regs::Reg = crate::regs::Reg(crate::regs::clk::BASE + 0xf0);
+const WAKE_ACK: crate::regs::Reg = crate::regs::Reg(crate::regs::clk::BASE + 0xf8);
+/// Wake-ups from deep sleep the clock controller reported.
+pub static DEEP_WAKES: AtomicU32 = AtomicU32::new(0);
+
+/// The clock controller's interrupt after deep sleep: as MediaTek's handler
+/// (0x9bd4), acknowledge and disarm.
+fn on_wake() {
+    DEEP_WAKES.fetch_add(1, Ordering::Relaxed);
+    WAKE_ACK.modify(|v| v | 1);
+    WAKE_ARM.modify(|v| v & !1);
 }
 
 /// MediaTek's sleep handshake (its code at `0x95ae` and `0x967c`): before
@@ -90,6 +106,8 @@ pub fn before_sleep() {
         // waits, as MediaTek's idle path has it (0x9474-0x9480).
         // SAFETY: the VIC's per-group delivery; restored in `after_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, zero") };
+        // Arm the wake-up (MediaTek's 0x94c0); `on_wake` disarms it.
+        WAKE_ARM.modify(|v| v | 1);
         // The I-cache seems to lose its contents in clock-gated sleep while
         // keeping its lines valid (the first fetch after waking read garbage;
         // without the cache it did not): empty it first.

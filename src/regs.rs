@@ -172,6 +172,8 @@ pub mod irq {
     /// Core 0's watchdog, before it resets the SCP (MediaTek's `0x7219d`).
     pub const WATCHDOG: usize = 37;
     pub const INFRA: usize = 41;
+    /// The clock controller: waking from deep sleep (MediaTek's `0x721d9`).
+    pub const CLOCK: usize = 42;
     /// The kernel's halt request, GIPC 4 (MediaTek's `scp_halt_isr`, `0x721a0`).
     pub const HALT: usize = 45;
     pub const MBOX0: usize = 60;

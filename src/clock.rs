@@ -136,9 +136,16 @@ fn sleep_like_mediatek() {
     Reg(crate::regs::core0::BASE + 0x1c).write(1);
     Reg(0x7002_40f0).write(0x10);
     Reg(0x7002_40f4).write(0x8033);
-    for (offset, value) in [(0xa0, 0x1), (0xf0, 0x2000_0001), (0xf4, 0x2000_0001)] {
+    for (offset, value) in [(0xa0, 0x1), (0xf4, 0x2000_0001)] {
         Reg(clk::BASE + offset).write(value);
     }
+    // MediaTek's sleep set-up (0x99e4-0x9a1c): `+0xf0` bit 0 is armed only
+    // just before deep sleep (`power::before_sleep`) and disarmed by the clock
+    // controller's interrupt on waking (42, `power::on_wake`), which `+0xf8`
+    // bit 0 enables. Our first copy of these registers was read while
+    // MediaTek's firmware slept, and left bit 0 armed for good.
+    Reg(clk::BASE + 0xf0).write(0x2000_0000);
+    Reg(clk::BASE + 0xf8).modify(|v| v | 1);
 }
 
 /// Run the core at `mhz`; true if that is one of the operating points.
