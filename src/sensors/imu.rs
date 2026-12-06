@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Duration, Timer};
 
 use super::sh5001::{self, Sh5001};
-use crate::fusion::{self, Attitude, Bias, Chop, Motion, Steps};
+use crate::fusion::{self, Attitude, Bias, Chop, Motion, Steps, Tilt};
 use crate::hub::{self, GAIN, QUATERNION_GAIN, action, sensor};
 use crate::{clock, log};
 
@@ -27,8 +27,9 @@ const CONTINUOUS: [u8; 10] = [
 /// How old a magnetometer reading may be and still steer the heading.
 const FIELD_MAX_AGE_NS: u64 = 250_000_000;
 /// Sensors that report events; they need the IMU at 50 Hz.
-const EVENTS: [u8; 8] = [
+const EVENTS: [u8; 9] = [
     sensor::FREEFALL,
+    sensor::TILT_DETECTOR,
     sensor::WAKE_GESTURE,
     sensor::SIGNIFICANT_MOTION,
     sensor::STEP_DETECTOR,
@@ -298,6 +299,8 @@ pub async fn run() {
     let mut compass_aligned = false;
     let mut orientation = 0u8;
     let mut chop = Chop::new();
+    let mut tilt = Tilt::new();
+    let mut tilt_was_on = false;
     let mut reported_steps = u32::MAX;
     let mut counter_was_on = false;
     let mut warm_until = 0u64;
@@ -503,6 +506,18 @@ pub async fn run() {
                     FALLING.store(false, Ordering::Relaxed);
                 }
             }
+            if on(sensor::TILT_DETECTOR) {
+                if !tilt_was_on {
+                    tilt.reset();
+                } else if restarted {
+                    tilt.restart(now);
+                }
+                if tilt.update(acc, now) {
+                    DETECTED.fetch_add(1, Ordering::Relaxed);
+                    send(sensor::TILT_DETECTOR, now, [1, 0, 0, 0, 0, 0]).await;
+                }
+            }
+            tilt_was_on = on(sensor::TILT_DETECTOR);
             bias.update(raw_gyro, acc_deviation);
             let gyro = bias.correct(raw_gyro);
             if restarted {

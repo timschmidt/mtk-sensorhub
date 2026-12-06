@@ -381,6 +381,16 @@ phone suspended (s2idle) and the hub took one mask and one unmask
 (`hub::MASKS`, `UNMASKS`). **tested** What woke it after 11 s, before the
 alarm, scrolled out of the log.
 
+**The sensor lists compared.** Enabling each type from 1 to 79 through
+`/dev/hf_manager` (the kernel refuses types the hub did not list): MediaTek's
+firmware lists 1-5, 8-11, 14-20, 22, 23, 27 and 35; ours lists all of those and
+24 (double tap), 29 (stationary), 30 (motion), 59 (free fall) and 60 (flat).
+Type 22, Android's tilt detector, was missing until this comparison: a
+wake-up event when gravity's direction, averaged over 2 s (sliding in half
+seconds), has turned 35° since enabling or the last event. Computed from the
+FIFO like the other event sensors, so the IMU watches while the phone lies
+still. No events in 30 s lying still. **tested** (a tilt by hand: **untried**)
+
 **iio-sensor-proxy's polling.** The proxy reads the accelerometer through
 `jellystar-iio`'s raw files about twice a second, each read one enable and
 one disable (the driver keeps a sample 75 ms, so x, y and z cost one). With
@@ -414,6 +424,7 @@ no batching):
 | Rotation vector, 50 Hz | 0.0 % | 88.2 % |
 | Step counter | 97.3 % | 100.0 % |
 | iio-sensor-proxy polling the accelerometer, wake gesture on | 99.3 % | 99.0-99.3 % |
+| Tilt detector, phone still | 99.7 % | 100.0 % |
 
 MediaTek's firmware never reaches its sleep clock while it computes any of
 the fused sensors; ours computes them from the FIFO in batches.

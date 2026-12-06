@@ -50,6 +50,8 @@ pub mod sensor {
     pub const STEP_DETECTOR: u8 = 18;
     pub const STEP_COUNTER: u8 = 19;
     pub const GEOMAGNETIC_ROTATION_VECTOR: u8 = 20;
+    /// Android's tilt detector (a wake-up sensor; MediaTek's firmware lists it).
+    pub const TILT_DETECTOR: u8 = 22;
     pub const WAKE_GESTURE: u8 = 23;
     /// Reported for a double tap: two of the SH5001's single taps paired on
     /// the hub (its own double-tap report never fires). About three double
@@ -215,7 +217,7 @@ pub mod gesture {
     pub const DOUBLE_CHOP: i32 = 1;
 }
 
-const SENSORS: [Info; 24] = [
+const SENSORS: [Info; 25] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
@@ -240,6 +242,7 @@ const SENSORS: [Info; 24] = [
     Info { sensor_type: sensor::FREEFALL, gain: 1, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::FLAT, gain: 1, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GLANCE_GESTURE, gain: 1, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::TILT_DETECTOR, gain: 1, name: b"sh5001", vendor: b"senodia" },
 ];
 
 pub fn now_ns() -> u64 {
@@ -416,7 +419,10 @@ pub static UNMASKS: AtomicU32 = AtomicU32::new(0);
 
 /// Sensors that wake the system: gestures and significant motion.
 fn is_wake_up(sensor_type: u8) -> bool {
-    matches!(sensor_type, sensor::WAKE_GESTURE | sensor::GLANCE_GESTURE | sensor::SIGNIFICANT_MOTION)
+    matches!(
+        sensor_type,
+        sensor::WAKE_GESTURE | sensor::GLANCE_GESTURE | sensor::SIGNIFICANT_MOTION | sensor::TILT_DETECTOR
+    )
 }
 
 /// Tell the kernel how far the data ring is written. The kernel reads from

@@ -312,6 +312,92 @@ impl Motion {
     }
 }
 
+/// Android's tilt detector: an event when the direction of gravity, averaged
+/// over the last 2 s, has turned by 35° or more since the sensor was enabled
+/// or since the last event. The average slides in steps of half a second.
+pub struct Tilt {
+    buckets: [[f32; 3]; 4],
+    counts: [u32; 4],
+    bucket: usize,
+    bucket_start: u64,
+    filled: usize,
+    reference: Option<[f32; 3]>,
+}
+
+impl Tilt {
+    const STEP_NS: u64 = 500_000_000;
+    /// cos 35°.
+    const COS_TURN: f32 = 0.819_152;
+
+    pub const fn new() -> Self {
+        Tilt { buckets: [[0.0; 3]; 4], counts: [0; 4], bucket: 0, bucket_start: 0, filled: 0, reference: None }
+    }
+
+    /// Start again, keeping the reference: after a pause in the samples.
+    pub fn restart(&mut self, now_ns: u64) {
+        self.buckets = [[0.0; 3]; 4];
+        self.counts = [0; 4];
+        self.filled = 0;
+        self.bucket_start = now_ns;
+    }
+
+    /// Forget the reference too: the sensor was enabled afresh.
+    pub fn reset(&mut self) {
+        *self = Tilt::new();
+    }
+
+    /// True when this acceleration sample completes a tilt.
+    pub fn update(&mut self, acc: [f32; 3], now_ns: u64) -> bool {
+        if self.bucket_start == 0 {
+            self.bucket_start = now_ns;
+        }
+        for (sum, a) in self.buckets[self.bucket].iter_mut().zip(acc) {
+            *sum += a;
+        }
+        self.counts[self.bucket] += 1;
+        if now_ns < self.bucket_start + Self::STEP_NS {
+            return false;
+        }
+        // A bucket is full: with four, the average covers two seconds.
+        self.filled = (self.filled + 1).min(4);
+        self.bucket = (self.bucket + 1) % 4;
+        self.bucket_start = now_ns;
+        let window = self.filled == 4;
+        let mut average = [0.0f32; 3];
+        let n: u32 = self.counts.iter().sum();
+        for b in &self.buckets {
+            for (avg, v) in average.iter_mut().zip(b) {
+                *avg += v;
+            }
+        }
+        self.buckets[self.bucket] = [0.0; 3];
+        self.counts[self.bucket] = 0;
+        if !window || n == 0 {
+            return false;
+        }
+        let norm = sqrtf(average.iter().map(|c| c * c).sum());
+        if norm == 0.0 {
+            return false;
+        }
+        let direction = average.map(|c| c / norm);
+        match self.reference {
+            None => {
+                self.reference = Some(direction);
+                false
+            }
+            Some(r) => {
+                let cos = r.iter().zip(direction).map(|(a, b)| a * b).sum::<f32>();
+                if cos <= Self::COS_TURN {
+                    self.reference = Some(direction);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
 /// A double chop (Motorola's flashlight gesture): two sharp swings of the
 /// phone, 150-1000 ms apart. Tried by hand on 2026-12-05: it worked but missed
 /// some gestures, so the peak threshold came down from 12 to 10 m/s² and the
