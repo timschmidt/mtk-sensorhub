@@ -357,8 +357,8 @@ no batching):
 
 | Scenario | MediaTek's | ours |
 |---|---|---|
-| Idle | 100.0 % | 99.6 % |
-| Accelerometer, 50 Hz | 93.5 % | 94.2 % |
+| Idle | 100.0 % | 100.0 % (1 wake-up a second) |
+| Accelerometer, 50 Hz | 93.5 % | 94.3 % |
 | Accelerometer and gyroscope, 50 Hz | 93.6 % | 94.7 % |
 
 Both delivered every sample with sane timestamps (ours 47 events/s, its 50).

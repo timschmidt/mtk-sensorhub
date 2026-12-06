@@ -197,6 +197,7 @@ pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
         // deeply while a message is unread, stayed awake meanwhile.
         crate::regs::Reg(SCP_TO_SPM_SET).modify(|v| v | 1);
         mbox::outgoing(pin.mbox).write(1 << pin.bit);
+        SENT.signal(());
         Ok(())
     })
 }
@@ -211,25 +212,38 @@ pub async fn send(id: u8, data: &[u32]) {
 /// Pins raised again because the kernel had left them unread.
 pub static RERAISED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Every 100 ms, raise again any of our pins still raised since the last look:
-/// now and then the kernel never services one (its interrupt lost?), and the
-/// message stays unread for good, and every later one behind it.
+/// Every 100 ms while any of our pins is up, raise again those still up since
+/// the last look: now and then the kernel never services one (its interrupt
+/// lost?), and the message stays unread for good, and every later one behind
+/// it. Asleep while nothing is outstanding.
 #[embassy_executor::task]
 pub async fn watch_pins() {
     let mut seen = [0u32; mbox::COUNT];
     loop {
-        embassy_time::Timer::after_millis(100).await;
-        for (m, last) in seen.iter_mut().enumerate() {
-            let pins = mbox::outgoing(m).read();
-            let stuck = pins & *last;
-            if stuck != 0 {
-                RERAISED.fetch_add(1, Ordering::Relaxed);
-                mbox::outgoing(m).write(stuck);
+        SENT.wait().await;
+        loop {
+            embassy_time::Timer::after_millis(100).await;
+            let mut any = false;
+            for (m, last) in seen.iter_mut().enumerate() {
+                let pins = mbox::outgoing(m).read();
+                let stuck = pins & *last;
+                if stuck != 0 {
+                    RERAISED.fetch_add(1, Ordering::Relaxed);
+                    mbox::outgoing(m).write(stuck);
+                }
+                *last = pins;
+                any |= pins != 0;
             }
-            *last = pins;
+            if !any {
+                break;
+            }
         }
     }
 }
+
+/// Raised by every send: wakes `watch_pins`.
+static SENT: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
 
 /// A message from the kernel.
 #[derive(Clone, Copy)]

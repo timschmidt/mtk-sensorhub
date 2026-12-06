@@ -39,7 +39,7 @@ kernel works with it:
   detector (MediaTek's "flat" sensor) and free fall (MediaTek's "freefall");
 - the instruction cache, TCM ports, branch prediction and MPU as MediaTek's
   firmware sets them;
-- deep sleep, at least as deep as MediaTek's: on the sleep clock 99.6 % of the
+- deep sleep, at least as deep as MediaTek's: on the sleep clock 100 % of the
   time idle (MediaTek's 100 %) and 94-95 % while streaming the IMU at 50 Hz
   (MediaTek's 93.5 %); see docs/HARDWARE.md, "Deep sleep";
 - a log, through a kernel message that the kernel prints.
