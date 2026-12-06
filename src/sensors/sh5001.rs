@@ -6,6 +6,8 @@
 use crate::spi::{self, Spi};
 
 pub const CHIP_ID: u8 = 0xa1;
+/// The register page select (see `Sh5001::select_page`).
+const PAGE: u8 = 0x7f;
 
 mod reg {
     pub const ACC_X_L: u8 = 0x00;
@@ -101,18 +103,42 @@ impl Sh5001 {
         Sh5001 { spi: Spi::new(1, spi::Mode::Three, 32), fast: false }
     }
 
+    /// SPI addresses are 7 bits: registers from `0x80` up are reached by
+    /// writing 1 to the page register `0x7f` first (Senodia's reference
+    /// driver, `SH5001_SPI_REG_ACCESS`). The page survives our resets and
+    /// reboots, since the chip stays powered: MediaTek's firmware can leave
+    /// it on page 1, where every read of ours returned zeros.
+    pub fn select_page(&mut self, upper: bool) -> Result<(), spi::Error> {
+        let mut buf = [PAGE, u8::from(upper)];
+        self.spi.transfer(&mut buf)
+    }
+
     pub fn read(&mut self, reg: u8, out: &mut [u8]) -> Result<(), spi::Error> {
+        if reg >= 0x80 {
+            self.select_page(true)?;
+        }
         let mut buf = [0u8; spi::FIFO_BYTES];
         let n = out.len() + 1;
-        buf[0] = 0x80 | reg;
-        self.spi.transfer(&mut buf[..n])?;
+        buf[0] = 0x80 | (reg & 0x7f);
+        let result = self.spi.transfer(&mut buf[..n]);
+        if reg >= 0x80 {
+            self.select_page(false)?;
+        }
+        result?;
         out.copy_from_slice(&buf[1..n]);
         Ok(())
     }
 
     pub fn write(&mut self, reg: u8, value: u8) -> Result<(), spi::Error> {
+        if reg >= 0x80 {
+            self.select_page(true)?;
+        }
         let mut buf = [reg & 0x7f, value];
-        self.spi.transfer(&mut buf)
+        let result = self.spi.transfer(&mut buf);
+        if reg >= 0x80 {
+            self.select_page(false)?;
+        }
+        result
     }
 
     fn modify(&mut self, reg: u8, keep: u8, set: u8) -> Result<(), spi::Error> {

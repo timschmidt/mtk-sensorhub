@@ -121,6 +121,15 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   mode, polled, works. **tested**
 - **SH5001** (accelerometer and gyroscope) is on SPI1: register `0x1f` reads
   `0xa1` with the read bit (`0x80`) set, in SPI mode 0 or 3. **tested**
+- **The SH5001's register pages.** SPI addresses are 7 bits; registers from
+  `0x80` up are reached by writing 1 to the page register `0x7f` first, and 0
+  after (Senodia's reference, `SH5001_SPI_REG_ACCESS`). The chip stays powered
+  through our resets and the phone's reboots, so the page survives them: after
+  MediaTek's firmware had run a while (it uses `0xbd`, `0xd8` and others), ours
+  read zeros from every register, on either controller, in either mode, at any
+  clock, through reboots, until it wrote 0 to `0x7f`. It does so now before
+  the first read. Before, our one upper-register write (`0xbd`, from the
+  reference's activity set-up) went to `0x3d` instead. **tested**
 - Reading 12 bytes from register 0 gives accelerometer then gyroscope, x, y, z,
   16-bit little-endian. Configured as Senodia's reference driver does (125 Hz,
   ±16 g, ±2000 °/s, filters on), the phone lying still reads about 2048 counts
@@ -356,12 +365,34 @@ on the owner's advice: peaks from 8 m/s² (was 10), 100 ms to 1.2 s apart (was
 afterwards (9, on `PM_POST_SUSPEND`). While masked, the hub keeps writing data
 into the ring but notifies only for wake-up sensors (wake gesture, glance,
 significant motion), so ordinary data does not wake the phone; on unmask it
-announces what accumulated. The kernel will not suspend while USB is attached;
-unplugged with the screen off for four minutes, the phone did not suspend
-either: wake locks held it (the modem's `ttyC0`, the display's, a USB one;
-forcing `mem` into `/sys/power/state` failed with "Operation not permitted").
-So the mask has not been exercised on the phone yet. A double chop with the
-screen off was recognised, on the third try. **untested**
+announces what accumulated.
+
+Getting the phone to suspend took finding what refused it. Over USB, and
+with the screen on, `echo mem > /sys/power/state` fails with "Operation not
+permitted" 13 ms after "PM: suspend entry": MediaTek's display driver refuses
+in its own `PM_SUSPEND_PREPARE` notifier while a CRTC holds its wake lock
+("mtk_drm_pm_notifier PM_SUSPEND_PREPARE but wakelock is held, interrupt the
+suspend flow"), and the chain stops before the sensor hub's notifier, so no
+mask is sent. With the screen off the display lets go, but nothing asks for
+suspend: in four minutes unplugged, no attempt, while the modem's `ttyC0`, a
+"USB suspend lock" (with USB unplugged) and I2C device `6-002f` were held
+(the port's to settle). Forced with the screen off and an RTC alarm, the
+phone suspended (s2idle) and the hub took one mask and one unmask
+(`hub::MASKS`, `UNMASKS`). **tested** What woke it after 11 s, before the
+alarm, scrolled out of the log.
+
+**iio-sensor-proxy's polling.** The proxy reads the accelerometer through
+`jellystar-iio`'s raw files about twice a second, each read one enable and
+one disable (the driver keeps a sample 75 ms, so x, y and z cost one). With
+the wake gesture on, each enable ended the IMU's watch, and the watch's
+five-second hold after motion, with stillness measured again, kept the IMU
+streaming for good: 97.2 % on the sleep clock, against MediaTek's 99.3 % under
+the same polling. A watch ended by a change of sensors rather than by motion
+now keeps its stillness and needs no hold, and the FIFO, which then holds
+only stillness, is started afresh rather than read and filtered (0.77 s of
+frames per poll). Now 99.0-99.3 %. Logging every sensor command cost too
+(each log line is a message that holds deep sleep off until read); only the
+first 32 are logged now. **tested**
 
 **Power, measured against MediaTek's firmware** (share of 20,000 samples of
 the clock select on the sleep clock, three runs each; iio-sensor-proxy and
@@ -382,6 +413,7 @@ no batching):
 | Orientation, 50 Hz | 0.0 % | 88.3 % |
 | Rotation vector, 50 Hz | 0.0 % | 88.2 % |
 | Step counter | 97.3 % | 100.0 % |
+| iio-sensor-proxy polling the accelerometer, wake gesture on | 99.3 % | 99.0-99.3 % |
 
 MediaTek's firmware never reaches its sleep clock while it computes any of
 the fused sensors; ours computes them from the FIFO in batches.
@@ -415,6 +447,14 @@ the ports off. So turning them on makes some data read differently depending
 on where the build places it, presumably because the TCM is a separate memory
 over part of SRAM. MediaTek's linker layout must account for that; ours does
 not. Deep sleep never needed them. **tested**
+
+That reading is now in doubt: the same symptom (chip ID 0 on every try, on
+either SPI controller, in either clock mode, at any speed) came back with
+the ports off, after MediaTek's firmware had run, and it was the SH5001's
+register page (see "Buses and sensors"): the chip stays powered, so a page
+left selected survives every reset of ours. The TCM experiments ran between
+runs of MediaTek's firmware too. The ports stay off until tried again with
+the page reset in place. **open**
 
 
 Data notifications now also carry the ring's latest write position, read

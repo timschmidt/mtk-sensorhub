@@ -50,6 +50,8 @@ const WATCH_HOLD_NS: u64 = 5_000_000_000;
 /// Times the hub watched, and times the IMU woke it.
 pub static WATCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static WOKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Watches ended by a change of sensors, after which stillness was kept.
+pub static WATCH_KEPT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Why the hub last did not watch, for the log: bit 0 FIFO on, 1 only events,
 /// 2 still, 3 still long enough, 4 past the hold.
 pub static WATCH_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -268,6 +270,8 @@ pub async fn run() {
     // After a reset the chip may need a moment: keep trying.
     let mut tries = 0u32;
     loop {
+        // Back to the lower page, wherever the last firmware left it.
+        let _ = imu.select_page(false);
         match imu.id() {
             Ok(sh5001::CHIP_ID) => break,
             other => {
@@ -367,6 +371,7 @@ pub async fn run() {
             if armed == 0 {
                 crate::eint::enable(IMU_EINT, true);
             }
+            let mut moved = false;
             loop {
                 let flat_check = (on(sensor::FLAT) && FLAT_STATE.load(Ordering::Relaxed)).then_some(FLAT_CHECK_NS);
                 match wait(flat_check, true).await {
@@ -377,6 +382,7 @@ pub async fn run() {
                     Woke::Interrupt => {
                         if serve_detectors(&mut imu).await & sh5001::int::ACTIVITY != 0 {
                             WOKEN.fetch_add(1, Ordering::Relaxed);
+                            moved = true;
                             break;
                         }
                     }
@@ -387,11 +393,25 @@ pub async fn run() {
             if armed == 0 {
                 crate::eint::disable(IMU_EINT);
             }
-            watch_after = hub::now_ns() + WATCH_HOLD_NS;
-            // The FIFO has overflowed: its frames are the last 0.77 s.
+            // After motion, stream a while before watching again. After a
+            // change of sensors the phone is as still as it was: a poller
+            // that switches the accelerometer every 0.7 s (iio-sensor-proxy)
+            // otherwise kept the hub streaming for good (97.2 % on the sleep
+            // clock instead of 99.4 %).
+            if moved {
+                watch_after = hub::now_ns() + WATCH_HOLD_NS;
+                still_since = None;
+            } else {
+                WATCH_KEPT.fetch_add(1, Ordering::Relaxed);
+                // Nothing moved, so the FIFO holds only stillness: start it
+                // afresh rather than read and filter its 0.77 s of frames,
+                // which cost the hub 2 % of its sleep at a poll every 0.7 s.
+                let _ = imu.fifo_start();
+            }
+            // After motion the FIFO has overflowed: its frames are the last
+            // 0.77 s, and they hold the motion that woke us.
             last_read = None;
             bridge = last_sample.is_some();
-            still_since = None;
             continue;
         }
         if !fifo_on {

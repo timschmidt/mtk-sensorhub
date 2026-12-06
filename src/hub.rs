@@ -408,6 +408,11 @@ static NOTIFY_MASKED: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 /// Notifications held back while masked.
 pub static MASKED_NOTIFIES: AtomicU32 = AtomicU32::new(0);
+/// Mask and unmask commands taken (the kernel's suspend and resume).
+pub static MASKS: AtomicU32 = AtomicU32::new(0);
+/// Sensor commands (enable, disable, batch, flush) taken.
+pub static COMMANDS: AtomicU32 = AtomicU32::new(0);
+pub static UNMASKS: AtomicU32 = AtomicU32::new(0);
 
 /// Sensors that wake the system: gestures and significant motion.
 fn is_wake_up(sensor_type: u8) -> bool {
@@ -538,7 +543,13 @@ async fn control(message: &Message) {
                 if command != ctrl::ENABLE {
                     announce_pending(sensor_type).await;
                 }
-                log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
+                // Logged only at first: each log line is a message the kernel
+                // must take before the hub may deep-sleep, and a poller such
+                // as iio-sensor-proxy switches the accelerometer twice a
+                // second (that log cost 1.5 % of the hub's sleep).
+                if COMMANDS.fetch_add(1, Ordering::Relaxed) < 32 {
+                    log!(22, period, "sensor {} cmd {} period {}", sensor_type, command, period);
+                }
                 CHANGED[group_of(sensor_type)].signal(());
                 if needs_magnetometer(sensor_type) {
                     CHANGED[group::MAGNETIC].signal(());
@@ -547,10 +558,12 @@ async fn control(message: &Message) {
             }
             ctrl::MASK_NOTIFY => {
                 NOTIFY_MASKED.store(true, Ordering::Relaxed);
+                MASKS.fetch_add(1, Ordering::Relaxed);
                 0
             }
             ctrl::UNMASK_NOTIFY => {
                 NOTIFY_MASKED.store(false, Ordering::Relaxed);
+                UNMASKS.fetch_add(1, Ordering::Relaxed);
                 0
             }
             _ => {
