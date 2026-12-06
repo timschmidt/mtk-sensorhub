@@ -377,6 +377,14 @@ no batching):
 | Light | 98.2 % | 99.1 % |
 | Proximity | 94.8 % | 98.9 % |
 | All five | 78.8 % | 87.2 % |
+| Game rotation vector, 50 Hz | 0.0 % | 94.8 % |
+| Gravity, 50 Hz | 0.0 % | 94.7 % |
+| Orientation, 50 Hz | 0.0 % | 88.3 % |
+| Rotation vector, 50 Hz | 0.0 % | 88.2 % |
+| Step counter | 97.3 % | 100.0 % |
+
+MediaTek's firmware never reaches its sleep clock while it computes any of
+the fused sensors; ours computes them from the FIFO in batches.
 
 What it took beyond deep sleep:
 - **Light and proximity on change**, as Android defines them and MediaTek's
@@ -391,8 +399,10 @@ What it took beyond deep sleep:
   5 × 2 × 64 × 8) took 6.2 ms on the bus per magnetometer sample; with 8 steps
   per phase instead of 64 it takes 0.9 ms, and both chips on the bus work.
 
-Event rates, MediaTek's against ours: accelerometer 50/47 a second,
-magnetometer 50/50, orientation -/47, light and proximity on change in both.
+Event rates, MediaTek's against ours: 50/50 a second for the accelerometer,
+gyroscope, magnetometer and fused sensors (ours delivered 47 until each
+sensor's pace kept a fixed schedule instead of re-basing on each frame's
+time), light and proximity on change in both.
 Once, during these tests, the kernel's clock filter jumped by +337 s and back
 3.6 s later: one notification with a wildly wrong time, cause unknown.
 **open** **tested**

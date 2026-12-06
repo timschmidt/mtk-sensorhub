@@ -73,6 +73,9 @@ pub const FROM_SCP: &[Entry] = &[
 ];
 
 pub mod id {
+    /// The modem link (CCCI): from the kernel, and to it.
+    pub const CCCI_IN: u8 = 3;
+    pub const CCCI_OUT: u8 = 7;
     pub const SET_CLOCK: u8 = 4;
     pub const SLEEP: u8 = 5;
     pub const ERROR_INFO: u8 = 8;

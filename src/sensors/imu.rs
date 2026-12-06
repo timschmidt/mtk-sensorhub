@@ -102,7 +102,10 @@ impl Pace {
         }
         let last = &mut self.last[usize::from(t)];
         if *last == 0 || now + self.half_frame_ns >= *last + period {
-            *last = now;
+            // On a fixed schedule, so that the rate averages what was asked
+            // (re-basing on each frame's time drifted to 47 a second for 50);
+            // after a gap, start the schedule again.
+            *last = if *last != 0 && now < *last + 2 * period { *last + period } else { now };
             return true;
         }
         false
