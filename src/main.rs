@@ -176,8 +176,10 @@ async fn status() {
         );
         let (synced, rings, sent, refused) = hub::status();
         log!(9, 0, "MCTREN {:x} gated {}", csr_read!(0x7c0), u8::from(clock::CLOCK_GATED.load(core::sync::atomic::Ordering::Relaxed)));
+        log!(9, 0, "unread holds {}", power::UNREAD_HOLDS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "held awake {} locks {}", power::HELD_AWAKE.load(core::sync::atomic::Ordering::Relaxed), power::AWAKE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "eint {} seen {:x}", eint::COUNT.load(core::sync::atomic::Ordering::Relaxed), eint::SEEN.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "clock unstable {}", time::UNSTABLE_READS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "detected {} fired {:x}", sensors::imu::DETECTED.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::FIRED.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "watched {} woken {} {:x}", sensors::imu::WATCHES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WOKEN.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WATCH_STATE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "deep wakes {}", power::DEEP_WAKES.load(core::sync::atomic::Ordering::Relaxed));

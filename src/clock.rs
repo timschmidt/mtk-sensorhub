@@ -108,7 +108,7 @@ pub fn init() {
 }
 
 /// Gate the core's clock in `wfi` (`MCTREN` bit 7), as MediaTek's firmware does.
-const DEEP_SLEEP: bool = false;
+const DEEP_SLEEP: bool = true;
 /// Whether the core's clock is gated in `wfi` (set once the oscillator runs).
 pub static CLOCK_GATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 

@@ -44,7 +44,7 @@ fn on_infra() {
 
 pub fn init() {
     irq::enable(irqn::INFRA, on_infra);
-    irq::enable(irqn::CLOCK, on_wake);
+    irq::enable_in(irqn::CLOCK, on_wake, irq::WAKE_GROUP);
 }
 
 /// Clock control `+0xf0` bit 0, armed before deep sleep; `+0xf8` bit 0
@@ -74,6 +74,8 @@ pub static SLEEP_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
 static REQUESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Waits spent awake because the kernel held an awake lock or forbade sleep.
 pub static HELD_AWAKE: AtomicU32 = AtomicU32::new(0);
+/// Waits kept out of deep sleep because a message of ours was still unread.
+pub static UNREAD_HOLDS: AtomicU32 = AtomicU32::new(0);
 
 /// For experiments: make the sleep request even under an awake lock.
 const EXPERIMENT_ALWAYS_REQUEST: bool = false;
@@ -93,8 +95,15 @@ pub fn before_sleep() {
     // While the kernel holds an awake lock it may be reading our registers, and
     // a block whose clock has stopped stalls its bus: no deep sleep then, nor
     // while the kernel's sleep control forbids it.
+    // Nor while a message of ours is unread: the kernel reads the mailboxes
+    // (SRAM) without waking us first (its receive side has no awake lock), and
+    // in deep sleep it read zeros, which poisoned its clock filter.
+    let unread = (0..crate::regs::mbox::COUNT).any(|m| crate::regs::mbox::outgoing(m).read() != 0);
+    if unread {
+        UNREAD_HOLDS.fetch_add(1, Ordering::Relaxed);
+    }
     let allowed = EXPERIMENT_ALWAYS_REQUEST
-        || (AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed));
+        || (AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed) && !unread);
     let acknowledged = allowed && request_sleep();
     if !allowed {
         HELD_AWAKE.fetch_add(1, Ordering::Relaxed);
@@ -107,6 +116,10 @@ pub fn before_sleep() {
         // waits, as MediaTek's idle path has it (0x9474-0x9480).
         // SAFETY: the VIC's per-group delivery; restored in `after_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, zero") };
+        // Only the clock controller's group may wake the core (MediaTek's
+        // 0x9474): the others are delivered once it is properly awake.
+        // SAFETY: restored in `after_sleep`.
+        unsafe { core::arch::asm!("csrw 0x5d8, {0}", in(reg) 1u32 << crate::irq::WAKE_GROUP) };
         // MediaTek's firmware runs with interrupt causes 16, 17 and 24-31
         // enabled too (mie 0xff030888): perhaps how a clock-gated core wakes.
         // Only around the wait, with interrupts masked anyway.
@@ -148,6 +161,8 @@ pub fn after_sleep() {
     } else if crate::clock::CLOCK_GATED.load(Ordering::Relaxed) {
         // SAFETY: as in `before_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, {0}", in(reg) u32::MAX) };
+        // SAFETY: as in `before_sleep`.
+        unsafe { core::arch::asm!("csrw 0x5d8, {0}", in(reg) u32::MAX) };
         // SAFETY: as in `before_sleep`.
         unsafe { core::arch::asm!("csrc mie, {0}", in(reg) LOCAL_WAKE) };
     }

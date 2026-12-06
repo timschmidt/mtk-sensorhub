@@ -339,6 +339,7 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
         return false;
     };
     SENT.fetch_add(1, Ordering::Relaxed);
+    LATEST_WP.store(wp, Ordering::Relaxed);
     if BURST.load(Ordering::Relaxed) && action == action::DATA {
         PENDING_WP.store(wp, Ordering::Relaxed);
         PENDING_TYPE.store(u32::from(sensor_type), Ordering::Relaxed);
@@ -372,12 +373,8 @@ pub async fn send_data(sensor_type: u8, action: u8, timestamp_ns: u64, values: [
     if SHOWN.fetch_add(1, Ordering::Relaxed) % 50 == 0 {
         log!(26, 0, "N{} {} {}", now / 1000, counter / 13, timestamp / 1000);
     }
-    send_notify(
-        sensor_type,
-        notify::DATA,
-        [wp, now as u32, (now >> 32) as u32, counter as u32, (counter >> 32) as u32],
-    )
-    .await;
+    let _ = (now, counter);
+    notify_data(sensor_type).await;
     true
 }
 
@@ -388,13 +385,44 @@ async fn announce_pending(sensor_type: u8) {
         return;
     }
     PENDING_SINCE.store(0, Ordering::Relaxed);
-    let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
-    send_notify(
-        sensor_type,
-        notify::DATA,
-        [wp, now as u32, (now >> 32) as u32, counter as u32, (counter >> 32) as u32],
-    )
-    .await;
+    let _ = wp;
+    notify_data(sensor_type).await;
+}
+
+/// The data ring's write position after our last item, and the last one the
+/// kernel was told of.
+static LATEST_WP: AtomicU32 = AtomicU32::new(u32::MAX);
+static ANNOUNCED_WP: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Notifications not sent because a later one had already covered them.
+pub static NOTIFY_SKIPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Tell the kernel how far the data ring is written. The kernel reads from
+/// its position up to the one we name, wrapping round; a position older than
+/// one it already read makes it read the whole ring again (thousands of stale
+/// items, seen as soon as deep sleep made mailbox sends slow enough for two
+/// tasks' notifications to cross). So the position, and the time the kernel's
+/// clock filter needs, are taken only when the mailbox takes the message, and
+/// a position already announced is not sent again.
+async fn notify_data(sensor_type: u8) {
+    loop {
+        let wp = LATEST_WP.load(Ordering::Relaxed);
+        if wp == u32::MAX || wp == ANNOUNCED_WP.load(Ordering::Relaxed) {
+            NOTIFY_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let (now, counter) = host_time(now_ns()).unwrap_or((0, 0));
+        let sequence = SEQUENCE.load(Ordering::Relaxed);
+        let h = header(sequence, sensor_type, notify::DATA, 4);
+        let mut words = [0u32; 7];
+        words[..2].copy_from_slice(&bytes_to_words::<2>(&h));
+        words[2..].copy_from_slice(&[wp, now as u32, (now >> 32) as u32, counter as u32, (counter >> 32) as u32]);
+        if ipi::try_send(ipi::id::SENSOR_NOTIFY_OUT, &words).is_ok() {
+            SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            ANNOUNCED_WP.store(wp, Ordering::Relaxed);
+            return;
+        }
+        embassy_time::Timer::after_micros(200).await;
+    }
 }
 
 /// Bytes written but not yet read by the kernel.

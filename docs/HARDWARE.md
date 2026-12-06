@@ -289,6 +289,45 @@ and what each does, is **open**; that the set works is **tested**.
 
 ### Deep sleep
 
+**Solved (2026-12-06).** The hub now spends 97-100 % of idle time on its sleep
+clock, as MediaTek's does (99.3 %). The notes below record the way there,
+dead ends included. What made it work:
+
+1. **Interrupt groups.** MediaTek's descriptor table puts most interrupts in
+   group 4 and only the clock controller's (42) in group 1. Just before deep
+   sleep its idle path sets VIC `0x5d8` = 2 and `0x5e0` = 0. With the core's
+   clock gated (`MCTREN` bit 7), only group 1 may wake it. The clock
+   controller raises 42 once it has brought the clocks and SRAM back, and the
+   other interrupts are delivered after that. We had every interrupt in group
+   1 and let all of them wake the core, so a timer or mailbox interrupt woke it
+   before SRAM was back and its first fetch read garbage: the "fault at
+   `0x1000`". Now our interrupts are in group 4, the clock controller's in
+   group 1, and `0x5d8`/`0x5e0` are set around each gated `wfi` and restored
+   after. **tested**
+2. **MediaTek's wake protocol**: clock control `+0xf0` bit 0 armed before
+   deep sleep, disarmed by interrupt 42's handler, which also sets `+0xf8`
+   bit 0. **tested**
+3. **No deep sleep while a message of ours is unread.** The kernel's mailbox
+   receive side (`scp_mboxdev`) has no awake lock, unlike its send side: it
+   reads our messages from SCP SRAM without waking us. If we raise a pin and
+   go straight to deep sleep, it reads zeros. A data notification with zero
+   time and counter fed its clock filter an offset of -13.24 s, which over its
+   16 samples moved every timestamp by 0.83 s ("timesync transceiver host
+   with scp jump too large 829305062"). The IIO driver then dropped samples
+   whose timestamps fell before its request (16-25 % of orientation reads
+   failed), and the kernel read misaligned ring items ("transceiver invalid
+   sensor event"). Now the hub stays out of deep sleep while any outgoing
+   mailbox pin is still raised. **tested**
+4. Also no deep sleep while the kernel holds an awake lock, or while its sleep
+   control forbids it. **tested**
+
+Data notifications now also carry the ring's latest write position, read
+when the mailbox takes the message. The kernel reads from its position up to
+the one named, wrapping round, so an older position than one it has already
+read would make it read the whole ring again. The kernel's own debug build of
+`sensorhub` (`tsdbg` lines) showed what it received. **tested**
+
+
 Measured from Linux by sampling the clock select's status (bits 8-11 of
 `0x1072_1000`, every 100 us; `research/scp/probes/scp-sleep-sample.c` in the
 port): with MediaTek's firmware the SCP runs on its sleep clock (status `0x200`)

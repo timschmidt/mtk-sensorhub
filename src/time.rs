@@ -48,6 +48,10 @@ pub fn init() {
     // and instruction counters; it appears to let them count.
     crate::csr_write!(0xbc0, 3);
     clk::CG.modify(|v| v | clk::CG_TIMER_MCLK | clk::CG_TIMER_BCLK);
+    // Gate 6 (EC's CG_AP2P_MCLK), open in MediaTek's firmware (its gates read
+    // 0x078f005f): the bridge to the application processor's side, which the
+    // DRAM windows go through.
+    clk::CG.write(1 << 6);
     // All six on the 32 kHz clock, as MediaTek's firmware leaves them: the
     // unused ones come up selecting 26 MHz (0x10), which may hold that clock.
     for n in 0..6 {
@@ -91,10 +95,25 @@ impl Timers {
     }
 }
 
+/// Reads of the clock's count that disagreed with the next.
+pub static UNSTABLE_READS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 impl Driver for Timers {
     fn now(&self) -> u64 {
         critical_section::with(|_| {
-            let count = timer::current(CLOCK).read();
+            // The count runs on the 32 kHz clock: a read can catch it changing,
+            // or, just after deep sleep, stale. Read until two reads agree, or
+            // differ by one tick.
+            let mut count = timer::current(CLOCK).read();
+            for _ in 0..8 {
+                let again = timer::current(CLOCK).read();
+                if count.wrapping_sub(again) <= 1 {
+                    count = again;
+                    break;
+                }
+                UNSTABLE_READS.fetch_add(1, Ordering::Relaxed);
+                count = again;
+            }
             let mut wraps = self.wraps.load(Ordering::Relaxed);
             // A wrap whose interrupt has not been handled yet: the count has
             // started again from the top.

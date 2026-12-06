@@ -10,7 +10,12 @@
 use crate::regs::{csr, intc};
 use crate::{csr_read, csr_set, csr_write};
 
-const GROUP: usize = 1;
+/// The group of every interrupt but the clock controller's wake-up, as most of
+/// MediaTek's are (its descriptor table, `0x721a3` on).
+const GROUP: usize = 4;
+/// The clock controller's wake-up alone is in group 1 (MediaTek's `0x721d9`):
+/// its deep sleep lets only that group wake the core (VIC `0x5d8` = 2).
+pub const WAKE_GROUP: usize = 1;
 const IRQS: usize = intc::WORDS * 32;
 
 static mut HANDLERS: [Option<fn()>; IRQS] = [None; IRQS];
@@ -34,12 +39,17 @@ pub fn init() {
 
 /// Route `irq` to `handler`, as a source that wakes the core.
 pub fn enable(irq: usize, handler: fn()) {
+    enable_in(irq, handler, GROUP);
+}
+
+/// The same, in interrupt group `group`.
+pub fn enable_in(irq: usize, handler: fn(), group: usize) {
     critical_section::with(|_| {
         // SAFETY: only touched with interrupts off.
         unsafe { (*core::ptr::addr_of_mut!(HANDLERS))[irq] = Some(handler) };
         let (word, mask) = (irq / 32, 1u32 << (irq % 32));
         intc::enable(word).modify(|v| v & !mask);
-        intc::group(GROUP, word).modify(|v| v | mask);
+        intc::group(group, word).modify(|v| v | mask);
         intc::wake_enable(word).modify(|v| v | mask);
         intc::enable(word).modify(|v| v | mask);
     });

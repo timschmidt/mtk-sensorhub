@@ -173,6 +173,7 @@ fn slot(m: usize, word: usize) -> *mut u32 {
 #[derive(Debug)]
 pub struct Busy;
 
+
 /// Send `data` as message `id`, if the kernel has taken the last one.
 pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
     let pin = outgoing(id);
@@ -185,6 +186,7 @@ pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
             unsafe { slot(pin.mbox, pin.word + i).write_volatile(word) };
         }
         core::sync::atomic::fence(Ordering::SeqCst);
+
         mbox::outgoing(pin.mbox).write(1 << pin.bit);
         Ok(())
     })
