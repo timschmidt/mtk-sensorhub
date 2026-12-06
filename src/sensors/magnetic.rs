@@ -22,6 +22,9 @@ pub static ID_FAILURES: core::sync::atomic::AtomicU32 = core::sync::atomic::Atom
 pub static MEASUREMENTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// The latest field, if measured in the last `max_age_ns`.
+/// How long the last read and start took on the bus, in microseconds.
+pub static BUS_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 pub fn latest(now_ns: u64, max_age_ns: u64) -> Option<[f32; 3]> {
     let (field, at) = critical_section::with(|cs| FIELD.borrow(cs).get())?;
     (now_ns.saturating_sub(at) <= max_age_ns).then(|| field.map(|c| c as f32))
@@ -84,6 +87,9 @@ pub async fn run() {
     }
     let _ = st480::stop(&mut bus);
     let mut hard_iron = HardIron::new();
+    // Whether a measurement is under way (started, not yet read).
+    let mut measuring = false;
+    let mut next: Option<embassy_time::Instant> = None;
     loop {
         for kind in [sensor::MAGNETIC_FIELD, sensor::MAGNETIC_FIELD_UNCALIBRATED] {
             if hub::take_flush(kind) {
@@ -99,6 +105,8 @@ pub async fn run() {
             .min();
         let period = match [calibrated, uncalibrated].into_iter().filter(|p| *p != 0).chain(fused).min() {
             None => {
+                measuring = false;
+                next = None;
                 critical_section::with(|cs| FIELD.borrow(cs).set(None));
                 hub::CHANGED[group::MAGNETIC].wait().await;
                 continue;
@@ -107,12 +115,23 @@ pub async fn run() {
         }
         // The chip's fastest useful rate: a measurement takes 10 ms.
         .max(20_000_000);
-        if st480::start(&mut bus).is_err() {
-            log!(41, 1, "st480 start failed");
+        // Pipelined: each period reads the measurement started the period
+        // before and starts the next, one wake-up per sample at the rate asked
+        // (a measurement takes 10 ms, under any period we use).
+        if !measuring {
+            if st480::start(&mut bus).is_err() {
+                log!(41, 1, "st480 start failed");
+            }
+            measuring = true;
+            Timer::after_millis(MEASURE_MS).await;
         }
-        Timer::after_millis(MEASURE_MS).await;
         let now = hub::now_ns();
-        match st480::read(&mut bus) {
+        let result = st480::read(&mut bus);
+        if st480::start(&mut bus).is_err() {
+            measuring = false;
+        }
+        BUS_US.store(((hub::now_ns() - now) / 1000) as u32, core::sync::atomic::Ordering::Relaxed);
+        match result {
             Ok((status, counts)) if status & st480::STATUS_READY != 0 => {
                 MEASUREMENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 let field = st480::to_android(core::array::from_fn(|i| i32::from(counts[i]) * st480::NT_PER_COUNT[i]));
@@ -137,7 +156,10 @@ pub async fn run() {
             Ok((status, _)) => log!(41, 2, "st480 not ready {:x}", status),
             Err(_) => log!(41, 3, "st480 read failed"),
         }
-        let rest = Duration::from_nanos(u64::from(period)).checked_sub(Duration::from_millis(MEASURE_MS)).unwrap_or_default();
-        select(Timer::after(rest), hub::CHANGED[group::MAGNETIC].wait()).await;
+        // On a fixed beat, not drifting by the time spent here.
+        let beat = Duration::from_nanos(u64::from(period));
+        let at = next.map_or(embassy_time::Instant::now() + beat, |n| (n + beat).max(embassy_time::Instant::now()));
+        next = Some(at);
+        select(Timer::at(at), hub::CHANGED[group::MAGNETIC].wait()).await;
     }
 }

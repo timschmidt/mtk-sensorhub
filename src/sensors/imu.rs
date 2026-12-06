@@ -169,6 +169,12 @@ async fn wait(interval: Option<u64>, interrupt: bool) -> Woke {
 }
 
 /// Detector events reported, for the log.
+/// Diagnostics: loop turns, and where the loop last was.
+/// Chip-ID reads that failed, and the last value read (0x100: an error).
+pub static ID_TRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static LAST_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static TURNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static AT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub static DETECTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Every detector status bit seen, for the log.
 pub static FIRED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -258,10 +264,13 @@ pub async fn run() {
         match imu.id() {
             Ok(sh5001::CHIP_ID) => break,
             other => {
+                let id = other.as_ref().map_or(0x100, |v| u32::from(*v));
                 if tries == 0 || tries == 10 {
                     log!(30, tries, "sh5001 missing {:?}", other.ok());
                 }
                 tries += 1;
+                ID_TRIES.store(tries, Ordering::Relaxed);
+                LAST_ID.store(id, Ordering::Relaxed);
                 Timer::after_secs(1).await;
                 imu = Sh5001::new();
             }
@@ -302,6 +311,7 @@ pub async fn run() {
                 hub::send_data(*t, action::FLUSH, hub::now_ns(), [0; 6]).await;
             }
         }
+        TURNS.fetch_add(1, Ordering::Relaxed);
         let wanted = detectors_wanted();
         if wanted != armed {
             let _ = imu.set_fast(wanted & sh5001::int::DOUBLE_TAP != 0);

@@ -35,6 +35,9 @@ const EXT_CONF: usize = 0x28;
 /// Start-condition timing for standard mode, as Linux sets it.
 const ST_START_CON: u32 = 0x8001;
 
+/// Clock steps per bit phase (see `new`).
+const STEP: u32 = 8;
+
 const STAT_COMP: u32 = 1 << 0;
 const STAT_ACKERR: u32 = 1 << 1;
 const STAT_HS_NACKERR: u32 = 1 << 2;
@@ -65,11 +68,11 @@ impl I2c {
         let _gate = crate::clock::Gate::open(crate::clock::GATE_I2C);
         let i2c = I2c { base: BASES[n] };
         i2c.reg(SOFTRESET).write(1);
-        // A slow, safe clock whatever the source: the source divided by 5,
-        // then by 2 × 64 × 8.
+        // The source divided by 5, then by 2 × STEP × 8: with STEP 64 (the
+        // first, safe setting) a magnetometer sample took 6.2 ms on the bus.
         i2c.reg(CLOCK_DIV).write(0x0404);
-        i2c.reg(TIMING).write(7 << 8 | 63);
-        i2c.reg(LTIMING).write(7 << 6 | 63);
+        i2c.reg(TIMING).write(7 << 8 | (STEP - 1));
+        i2c.reg(LTIMING).write(7 << 6 | (STEP - 1));
         i2c.reg(HS).write(0);
         i2c.reg(IO_CONFIG).write(3);
         i2c.reg(DCM_EN).write(0);

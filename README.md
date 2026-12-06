@@ -37,11 +37,13 @@ kernel works with it:
   interrupt on it: with only event sensors on and the phone still, the hub
   stops reading the IMU until the IMU itself reports motion; the SH5001's flat
   detector (MediaTek's "flat" sensor) and free fall (MediaTek's "freefall");
-- the instruction cache, TCM ports, branch prediction and MPU as MediaTek's
-  firmware sets them;
-- deep sleep, at least as deep as MediaTek's: on the sleep clock 100 % of the
-  time idle (MediaTek's 100 %) and 94-95 % while streaming the IMU at 50 Hz
-  (MediaTek's 93.5 %); see docs/HARDWARE.md, "Deep sleep";
+- the instruction cache, branch prediction and MPU as MediaTek's firmware
+  sets them;
+- deep sleep at least as deep as MediaTek's: 100 % of idle time on the sleep
+  clock, and more than MediaTek's firmware with any sensor streaming (all five
+  at once: 87 % against its 79 %); see docs/HARDWARE.md, "Deep sleep";
+- light and proximity reported on change, the magnetometer pipelined at the
+  rate asked;
 - a log, through a kernel message that the kernel prints.
 
 Not yet: taps at the IMU's rate; voice wake-up and the other

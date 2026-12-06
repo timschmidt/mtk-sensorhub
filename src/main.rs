@@ -177,6 +177,8 @@ async fn status() {
         );
         let (synced, rings, sent, refused) = hub::status();
         log!(9, 0, "MCTREN {:x} gated {}", csr_read!(0x7c0), u8::from(clock::CLOCK_GATED.load(core::sync::atomic::Ordering::Relaxed)));
+        log!(9, 0, "imu turns {} id {} {:x}", sensors::imu::TURNS.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::ID_TRIES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::LAST_ID.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "mag bus {} us", sensors::magnetic::BUS_US.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "reraised {} masked {}", ipi::RERAISED.load(core::sync::atomic::Ordering::Relaxed), hub::MASKED_NOTIFIES.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "unread holds {} {:x}", power::UNREAD_HOLDS.load(core::sync::atomic::Ordering::Relaxed), power::UNREAD_PINS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "held awake {} locks {}", power::HELD_AWAKE.load(core::sync::atomic::Ordering::Relaxed), power::AWAKE.load(core::sync::atomic::Ordering::Relaxed));

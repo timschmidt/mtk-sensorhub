@@ -357,12 +357,42 @@ no batching):
 
 | Scenario | MediaTek's | ours |
 |---|---|---|
-| Idle | 100.0 % | 100.0 % (1 wake-up a second) |
-| Accelerometer, 50 Hz | 93.5 % | 94.3 % |
-| Accelerometer and gyroscope, 50 Hz | 93.6 % | 94.7 % |
+| Idle | 100.0 % | 99.8-100.0 % |
+| Accelerometer, 50 Hz | 93.5 % | 94.5 % |
+| Accelerometer and gyroscope, 50 Hz | 93.6 % | 94.5 % |
+| Magnetometer, 50 Hz | 89.9 % | 92.4 % |
+| Light | 98.2 % | 99.1 % |
+| Proximity | 94.8 % | 98.9 % |
+| All five | 78.8 % | 87.2 % |
 
-Both delivered every sample with sane timestamps (ours 47 events/s, its 50).
-**tested**
+What it took beyond deep sleep:
+- **Light and proximity on change**, as Android defines them and MediaTek's
+  firmware delivers them. In 6 s it sent 60 light events (10 Hz) and one
+  proximity event; ours sent every reading. Light is now reported when it
+  changes by more than 2 % (or 1 lux), and proximity when near/far changes
+  (with 10 % hysteresis); both are read at most ten times a second.
+- **The magnetometer pipelined.** Each period reads the measurement started
+  the period before and starts the next, on a fixed beat: 50 Hz as asked
+  (ours had managed 36), one wake-up per sample.
+- **I2C eight times faster.** The first, safe clock (the source divided by
+  5 × 2 × 64 × 8) took 6.2 ms on the bus per magnetometer sample; with 8 steps
+  per phase instead of 64 it takes 0.9 ms, and both chips on the bus work.
+
+Event rates, MediaTek's against ours: accelerometer 50/47 a second,
+magnetometer 50/50, orientation -/47, light and proximity on change in both.
+Once, during these tests, the kernel's clock filter jumped by +337 s and back
+3.6 s later: one notification with a wildly wrong time, cause unknown.
+**open** **tested**
+
+**Why the TCM ports are off.** With `MCTREN` bits 2 and 3 (ITCM, DTCM) on, as
+MediaTek's firmware has them, adding a single `bool` to the SH5001 driver's
+struct made the IMU's SPI reads return zeros (chip ID 0, forty tries), while
+the same code with the flag in a static worked, and so did everything with
+the ports off. So turning them on makes some data read differently depending
+on where the build places it, presumably because the TCM is a separate memory
+over part of SRAM. MediaTek's linker layout must account for that; ours does
+not. Deep sleep never needed them. **tested**
+
 
 Data notifications now also carry the ring's latest write position, read
 when the mailbox takes the message. The kernel reads from its position up to
@@ -588,8 +618,8 @@ resets, the core idling just after `wfi`):
 | `0x9c0` | `0x7fdf` (MPU regions enabled) | |
 | `0xbc0` | 3 | same |
 
-We now turn on ITCM and DTCM. (`mstatus` bits 23-26 ran stably too, but see
-below.)
+We turned on ITCM and DTCM for a while (see "Why the TCM ports are off"
+below), and `mstatus` bits 23-26 ran stably too, but see below.
 With clock gating, the wake fault at `0x1000` remains with these, and with
 bits 10 and 12 as well. The D-cache, the MPU layout and the extra `mie` bits
 are what remain different. **tested**

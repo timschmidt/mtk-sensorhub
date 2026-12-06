@@ -51,6 +51,8 @@ pub const FLUSH_DCACHE: u32 = 0x1c;
 pub const BARRIER_ICACHE: u32 = 0x00;
 pub const BARRIER_DCACHE: u32 = 0x10;
 
+/// Experiment: the TCM ports on.
+const TCM: bool = false;
 /// Experiment: the D-cache on, as MediaTek's firmware has it.
 const DCACHE: bool = false;
 /// Experiment: MCTREN bits 10 and 12 as MediaTek's firmware has them.
@@ -81,7 +83,9 @@ pub fn init() {
     if ICACHE {
         unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
     }
-    csr_set!(csr::MCTREN, MCTREN_ITCM | MCTREN_DTCM);
+    if TCM {
+        csr_set!(csr::MCTREN, MCTREN_ITCM | MCTREN_DTCM);
+    }
     if DCACHE {
         // Switch the D-cache on and at once drop what it holds (it may hold
         // lines of the last run, which a reset of the SCP leaves in place),
