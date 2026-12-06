@@ -121,6 +121,19 @@ Pin functions are in the kernel's `mt6789-pinfunc.h`; the modes in use read from
   mode, polled, works. **tested**
 - **SH5001** (accelerometer and gyroscope) is on SPI1: register `0x1f` reads
   `0xa1` with the read bit (`0x80`) set, in SPI mode 0 or 3. **tested**
+- **The SH5001's state.** The chip stays powered through our resets and the
+  phone's reboots, so whatever the last firmware set survives. Ours now soft
+  resets it at start (`0x2b` = 1, `0x00` = `0x73`, 50 ms), then writes
+  Senodia's "normal" power-mode table, as MediaTek's firmware leaves it: the
+  variant is read from `0xda` bits 0-2 (all set: "O2", which this phone's
+  is); for O2, `0x20` = `0x27`, `0x30` = `0x08`, `0x2b` = 0, `0xbd` = `0x0c`,
+  `0xd1` = `0x68`, `0xd4`-`0xd5` = 0, `0xd6` = 1, `0xd7` = `0x50`, `0xd8` = 0,
+  `0xd9` = `0x99`, `0x69`/`0x74`/`0x80` = `0x0c`. The accelerometer and
+  gyroscope keep the reference's "bypass" bit (`0x02` of `ACC_CONF0` and
+  `GYRO_CONF0`) with the filter. Lying flat it then reads as MediaTek's does
+  (about 10.7 m/s² on z). The reference's further steps were tried and
+  dropped: after its "CVA reset" (`0xde` toggled, `0x12` into `0xcd`-`0xcf`)
+  the gyroscope read about 115 °/s lying still. **tested**
 - **The SH5001's register pages.** SPI addresses are 7 bits; registers from
   `0x80` up are reached by writing 1 to the page register `0x7f` first, and 0
   after (Senodia's reference, `SH5001_SPI_REG_ACCESS`). The chip stays powered
@@ -431,6 +444,7 @@ no batching):
 | Step counter | 97.3 % | 100.0 % |
 | iio-sensor-proxy polling the accelerometer, wake gesture on | 99.3 % | 99.0-99.3 % |
 | Tilt detector, phone still | 99.7 % | 100.0 % |
+| Double tap, phone still | (none) | 97.3 % |
 
 MediaTek's firmware never reaches its sleep clock while it computes any of
 the fused sensors; ours computes them from the FIFO in batches.
@@ -855,8 +869,20 @@ data-ready bits, FIFO watermark, significant motion and the tap engine
   catches about three double taps in five, and single taps 3 s apart never
   pair. Double tap (`GLANCE_GESTURE`, type 24) is listed on that footing;
   while it is on the hub stays 99.7 % on its sleep clock (the IMU watches).
-  Why the engine misses second taps (`TAP_DURATION` `0x51` and
-  `TAP_LATENCY` `0x52` are untried) is **open**; the pairing is **tested**.
+  Why the engine misses second taps is **open**; the pairing is **tested**.
+
+  Later rounds, by hand, taught three more things. (1) The tap engine and
+  the activity detector the hub watches with do not get on: with the
+  activity interrupt armed throughout, about thirty taps gave one report, and
+  with it switched on and off at every watch (a poller made that about once a
+  second) some nine. While double tap is on, the hub streams instead of
+  watching (97.3 % on the sleep clock, lying still). (2) The chip's state
+  matters: taps registered best after MediaTek's firmware had set the chip up,
+  and hardly at all from power-up defaults; see "The SH5001's state" below.
+  (3) A sweep of the engine's timing, 30 s each over about twenty double taps:
+  tap duration and quiet (`0x51`, `0x52`, ms) of 50/20 paired three, 100/80
+  and 200/20 none (100/20 got only the first tap). 50/20 is used. Too few
+  taps for more than a hint. **tested**
 - Orientation, high-g, low-g, inactivity and significant motion are
   configurable the same way and not yet used. **open**
 

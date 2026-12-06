@@ -191,6 +191,17 @@ const FALL_BELOW: f32 = 0.3 * 9.806_65;
 const FALL_NS: u64 = 80_000_000;
 const LANDED: f32 = 0.7 * 9.806_65;
 
+/// Experiment: tap timings (duration, quiet, in ms) tried 30 s each from the
+/// first tap, and what each gave.
+use core::sync::atomic::AtomicU32;
+const TAP_SWEEP: bool = false;
+const SWEEP: [(u8, u8); 6] = [(100, 20), (50, 20), (100, 80), (200, 20), (50, 80), (150, 150)];
+static SWEEP_START_MS: AtomicU32 = AtomicU32::new(0);
+static SWEEP_SLOT: AtomicU32 = AtomicU32::new(0);
+pub static SWEEP_SINGLES: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+pub static SWEEP_PAIRS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+pub static SWEEP_CHIP_DOUBLES: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+
 /// When the last single tap was, in ms (wrapping).
 static LAST_TAP_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -236,15 +247,45 @@ async fn serve_detectors(imu: &mut Sh5001) -> u16 {
     if fired & (sh5001::int::SINGLE_TAP | sh5001::int::DOUBLE_TAP | sh5001::int::TAP) != 0 {
         crate::log!(40, detail, "tap {:x} at {}", detail, (now / 1_000_000) as u32);
     }
+    // Experiment: from the first tap on, a new tap timing every 30 s.
+    let slot = if TAP_SWEEP && fired & (sh5001::int::SINGLE_TAP | sh5001::int::DOUBLE_TAP) != 0 {
+        let now_ms = (now / 1_000_000) as u32;
+        let start = match SWEEP_START_MS.load(Ordering::Relaxed) {
+            0 => {
+                SWEEP_START_MS.store(now_ms, Ordering::Relaxed);
+                now_ms
+            }
+            t => t,
+        };
+        let slot = ((now_ms.wrapping_sub(start) / 30_000) as usize).min(SWEEP.len() - 1);
+        if SWEEP_SLOT.swap(slot as u32, Ordering::Relaxed) != slot as u32 {
+            let (duration, quiet) = SWEEP[slot];
+            let _ = imu.set_tap_timing(duration, quiet);
+        }
+        Some(slot)
+    } else {
+        None
+    };
     // A double tap: the chip's own, or two of its single taps 100-700 ms
     // apart (its double-tap timing has not been worked out).
     let mut double = fired & sh5001::int::DOUBLE_TAP != 0;
+    if let Some(k) = slot {
+        if fired & sh5001::int::SINGLE_TAP != 0 {
+            SWEEP_SINGLES[k].fetch_add(1, Ordering::Relaxed);
+        }
+        if double {
+            SWEEP_CHIP_DOUBLES[k].fetch_add(1, Ordering::Relaxed);
+        }
+    }
     if fired & sh5001::int::SINGLE_TAP != 0 {
         let now_ms = (now / 1_000_000) as u32;
         let gap = now_ms.wrapping_sub(LAST_TAP_MS.swap(now_ms, Ordering::Relaxed));
         if (100..700).contains(&gap) {
             double = true;
             LAST_TAP_MS.store(0, Ordering::Relaxed);
+            if let Some(k) = slot {
+                SWEEP_PAIRS[k].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     if double && on(sensor::GLANCE_GESTURE) {
@@ -261,6 +302,52 @@ async fn serve_detectors(imu: &mut Sh5001) -> u16 {
     }
     fired
 }
+
+/// The soft reset of Senodia's `SH5001_ModuleReset`.
+async fn module_reset(imu: &mut Sh5001) -> Result<(), crate::spi::Error> {
+    // Soft reset.
+    imu.write(0x2b, 0x01)?;
+    imu.write(0x00, 0x73)?;
+    Timer::after_millis(50).await;
+    let _ = imu.select_page(false);
+    // Only the soft reset: it returns the chip to its state at power-up, in
+    // which this firmware was always tried. The reference's further steps
+    // changed the readings: after its "CVA reset" (0xde toggled, 0x12 into
+    // 0xcd-0xcf) the gyroscope read about 115 °/s lying still, and after its
+    // drive start and ADC reset (0x2b, 0xd8, 0x30) the accelerometer read
+    // 10.8 m/s² lying flat instead of 10.1.
+    // Then the reference's normal power mode, as MediaTek's firmware leaves
+    // the chip: without it, after the reset, the tap engine reported about one
+    // tap in thirty. The table depends on the chip's oscillator (0xda bits
+    // 0-2 all set: "O2"; else "O1", and those bits are then set, as the
+    // reference's `SH5001_OSC_FREQ` does).
+    let mut da = [0u8];
+    imu.read(0xda, &mut da)?;
+    let o1 = da[0] & 0x07 != 0x07;
+    if o1 {
+        imu.write(0xda, da[0] | 0x07)?;
+    }
+    const NORMAL_O1: [(u8, u8); 11] = [
+        (0x30, 0x08), (0x20, 0x23), (0x2b, 0x00), (0xbd, 0x0c), (0xd9, 0x99), (0xd1, 0x68),
+        (0xd4, 0x00), (0xd5, 0x00), (0xd6, 0x01), (0xd7, 0x50), (0xd8, 0x00),
+    ];
+    const NORMAL_O2: [(u8, u8); 14] = [
+        (0x20, 0x27), (0x30, 0x08), (0x2b, 0x00), (0xbd, 0x0c), (0xd1, 0x68), (0xd4, 0x00), (0xd5, 0x00),
+        (0xd6, 0x01), (0xd7, 0x50), (0xd8, 0x00), (0xd9, 0x99), (0x69, 0x0c), (0x74, 0x0c), (0x80, 0x0c),
+    ];
+    for (reg, value) in if o1 { &NORMAL_O1[..] } else { &NORMAL_O2[..] } {
+        imu.write(*reg, *value)?;
+    }
+    OSCILLATOR_O1.store(o1, Ordering::Relaxed);
+    Timer::after_millis(200).await;
+    MODULE_RESETS.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Whether the chip is Senodia's "O1" variant (see `module_reset`).
+pub static OSCILLATOR_O1: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Module resets done (see `module_reset`).
+pub static MODULE_RESETS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[embassy_executor::task]
 pub async fn run() {
@@ -287,6 +374,14 @@ pub async fn run() {
                 imu = Sh5001::new();
             }
         }
+    }
+    // The chip stays powered through our resets and the phone's reboots, so
+    // whatever the last firmware set survives: MediaTek's switches it between
+    // power modes through registers from 0x80 up, and after one of its runs
+    // the tap engine reported nothing. Reset it as Senodia's reference driver
+    // does (`SH5001_ModuleReset`) before configuring it.
+    if module_reset(&mut imu).await.is_err() {
+        log!(30, 2, "sh5001 reset failed");
     }
     if imu.configure().is_err() || imu.detectors_init().is_err() {
         log!(30, 1, "sh5001 configure failed");
@@ -368,6 +463,10 @@ pub async fn run() {
             && only_events()
             && still_since.is_some_and(|t| now > t + STILL_BEFORE_WATCH_NS)
             && now > watch_after
+            // The tap engine and the activity detector do not get on: with
+            // the activity interrupt armed for watching, taps went from about
+            // ten in ten to one in thirty. While taps are wanted, stream.
+            && !on(sensor::GLANCE_GESTURE)
             && imu.set_interrupts(armed | sh5001::int::ACTIVITY).is_ok()
         {
             WATCHES.fetch_add(1, Ordering::Relaxed);

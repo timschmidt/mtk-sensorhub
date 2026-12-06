@@ -190,6 +190,14 @@ async fn status() {
         log!(9, 0, "clock unstable {}", time::UNSTABLE_READS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "detected {} fired {:x}", sensors::imu::DETECTED.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::FIRED.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "tilt {} {} {}", fusion::TILT_STEPS.load(core::sync::atomic::Ordering::Relaxed), fusion::TILT_WINDOWS.load(core::sync::atomic::Ordering::Relaxed), fusion::TILT_MIN_COS_X1000.load(core::sync::atomic::Ordering::Relaxed));
+        {
+            use sensors::imu::{SWEEP_CHIP_DOUBLES as D, SWEEP_PAIRS as P, SWEEP_SINGLES as S};
+            let l = |a: &[core::sync::atomic::AtomicU32; 6], k: usize| a[k].load(core::sync::atomic::Ordering::Relaxed);
+            log!(9, 0, "sw s {} {} {} {} {} {}", l(&S, 0), l(&S, 1), l(&S, 2), l(&S, 3), l(&S, 4), l(&S, 5));
+            log!(9, 0, "sw p {} {} {} {} {} {}", l(&P, 0), l(&P, 1), l(&P, 2), l(&P, 3), l(&P, 4), l(&P, 5));
+            log!(9, 0, "sw d {} {} {} {} {} {}", l(&D, 0), l(&D, 1), l(&D, 2), l(&D, 3), l(&D, 4), l(&D, 5));
+        }
+        log!(9, 0, "imu resets {} o1 {}", sensors::imu::MODULE_RESETS.load(core::sync::atomic::Ordering::Relaxed), u8::from(sensors::imu::OSCILLATOR_O1.load(core::sync::atomic::Ordering::Relaxed)));
         log!(9, 0, "kept {}", sensors::imu::WATCH_KEPT.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "watched {} woken {} {:x}", sensors::imu::WATCHES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WOKEN.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WATCH_STATE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "deep wakes {}", power::DEEP_WAKES.load(core::sync::atomic::Ordering::Relaxed));

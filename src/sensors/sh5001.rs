@@ -77,7 +77,9 @@ const ACTIVITY_THRESHOLD: u16 = 40;
 /// taps are hardly ever seen (one single tap in eight), so the hub does not
 /// offer double tap.
 const TAP_THRESHOLD: u16 = 100;
-const TAP_DURATION_MS: u8 = 100;
+/// From a sweep by hand (2026-12-06): 50 ms paired three double taps in
+/// about five; 100/80, 200/20 none.
+const TAP_DURATION_MS: u8 = 50;
 const TAP_QUIET_MS: u8 = 20;
 const DOUBLE_TAP_WINDOW_MS: u16 = 500;
 /// Free fall: under 0.3 g (4 mg units) for 50 ms.
@@ -145,6 +147,13 @@ impl Sh5001 {
         let mut v = [0u8];
         self.read(reg, &mut v)?;
         self.write(reg, (v[0] & keep) | set)
+    }
+
+    /// The tap engine's timing: how long a tap may last and the quiet after
+    /// it, in ms (Senodia's `tapTimeMs`, `tapWaitTimeMs`).
+    pub fn set_tap_timing(&mut self, duration_ms: u8, quiet_ms: u8) -> Result<(), spi::Error> {
+        self.write(reg::TAP_DURATION, duration_ms)?;
+        self.write(reg::TAP_LATENCY, quiet_ms)
     }
 
     /// Set up the chip's motion detectors (Senodia's reference driver's
@@ -227,10 +236,12 @@ impl Sh5001 {
         const GYRO_RANGE_2000: u8 = 0x60;
         const CUTOFF_ODR_X040: u8 = 0x00;
         const FILTER_EN: u8 = 0x01;
-        self.modify(reg::ACC_CONF0, 0xfc, FILTER_EN)?;
+        // The reference sets "bypass" with the filter, for both.
+        const BYPASS_EN: u8 = 0x02;
+        self.modify(reg::ACC_CONF0, 0xfc, FILTER_EN | BYPASS_EN)?;
         self.modify(reg::ACC_CONF1, 0x80, ODR_125HZ | ACC_RANGE_16G)?;
         self.modify(reg::ACC_CONF2, 0xf0, CUTOFF_ODR_X040)?;
-        self.modify(reg::GYRO_CONF0, 0x7c, FILTER_EN)?;
+        self.modify(reg::GYRO_CONF0, 0x7c, FILTER_EN | BYPASS_EN)?;
         self.modify(reg::GYRO_CONF1, 0x80, ODR_125HZ | GYRO_RANGE_2000)?;
         self.modify(reg::GYRO_CONF2, 0xf0, CUTOFF_ODR_X040)
     }
