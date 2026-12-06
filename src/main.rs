@@ -9,6 +9,7 @@ mod cache;
 mod clock;
 mod debug;
 mod dram;
+mod eint;
 mod executor;
 mod fusion;
 mod hub;
@@ -85,6 +86,7 @@ extern "C" fn rust_start() -> ! {
     ipi::init();
     power::init();
     watchdog::take_halts();
+    eint::init();
     irq::start();
     debug::stage(2);
 
@@ -175,6 +177,8 @@ async fn status() {
         let (synced, rings, sent, refused) = hub::status();
         log!(9, 0, "MCTREN {:x} gated {}", csr_read!(0x7c0), u8::from(clock::CLOCK_GATED.load(core::sync::atomic::Ordering::Relaxed)));
         log!(9, 0, "held awake {} locks {}", power::HELD_AWAKE.load(core::sync::atomic::Ordering::Relaxed), power::AWAKE.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "eint {} seen {:x}", eint::COUNT.load(core::sync::atomic::Ordering::Relaxed), eint::SEEN.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "watched {} woken {} {:x}", sensors::imu::WATCHES.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WOKEN.load(core::sync::atomic::Ordering::Relaxed), sensors::imu::WATCH_STATE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "clock dups {}", clock::DUPLICATES.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "sleep acks {} timeouts {} status {:x}", power::SLEEP_ACKS.load(core::sync::atomic::Ordering::Relaxed), power::SLEEP_TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed), regs::Reg(regs::clk::BASE + 0x9c).read());
         log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));

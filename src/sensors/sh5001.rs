@@ -23,6 +23,15 @@ mod reg {
     pub const FIFO_CONF2: u8 = 0x37;
     pub const FIFO_CONF3: u8 = 0x38;
     pub const FIFO_CONF4: u8 = 0x39;
+    pub const INT_STA0: u8 = 0x16;
+    pub const INT_ENABLE0: u8 = 0x40;
+    pub const INT_ENABLE1: u8 = 0x41;
+    pub const INT_CONF: u8 = 0x42;
+    pub const ACT_INACT_CONF: u8 = 0x4d;
+    pub const ACT_THRESHOLD_L: u8 = 0x54;
+    pub const ACT_THRESHOLD_H: u8 = 0x55;
+    pub const ACT_TIME: u8 = 0x56;
+    pub const INT_PIN_MAP0: u8 = 0x66;
 }
 
 /// Bytes per FIFO frame: accelerometer then gyroscope, x, y, z, 16 bits each.
@@ -69,6 +78,46 @@ impl Sh5001 {
         let mut v = [0u8];
         self.read(reg, &mut v)?;
         self.write(reg, (v[0] & keep) | set)
+    }
+
+    /// Raise INT0 (the SCP's EINT 2) when the accelerometer sees activity:
+    /// any axis changing by more than `threshold` counts (1.95 mg each at
+    /// ±16 g) for two samples. Latched until `motion_seen` reads the status.
+    /// Registers from Senodia's reference driver (`SH5001_Init_Activity_Int`).
+    pub fn watch_motion(&mut self, threshold: u16) -> Result<(), spi::Error> {
+        const INT0_OUTPUT: u8 = 0x01;
+        const INT1_OUTPUT: u8 = 0x04;
+        const ACT_XYZ: u8 = 0x70;
+        const INT_ACT: u8 = 0x10; // in INT_ENABLE0 and INT_PIN_MAP0
+        // Level high, latched, cleared by reading the status; both pins driven.
+        self.write(reg::INT_CONF, INT0_OUTPUT | INT1_OUTPUT)?;
+        self.write(reg::ACT_INACT_CONF, ACT_XYZ)?;
+        self.write(reg::ACT_THRESHOLD_L, threshold as u8)?;
+        self.write(reg::ACT_THRESHOLD_H, (threshold >> 8) as u8)?;
+        self.write(reg::ACT_TIME, 2)?;
+        self.modify(reg::INT_PIN_MAP0, !INT_ACT, 0)?;
+        self.write(reg::INT_ENABLE1, 0)?;
+        self.write(reg::INT_ENABLE0, INT_ACT)?;
+        // As the reference driver does for activity: bit 7 of ACC_CONF2 and of
+        // an undocumented register cleared.
+        self.modify(reg::ACC_CONF2, 0x7f, 0)?;
+        self.modify(0xbd, 0x7f, 0)?;
+        self.motion_seen().map(|_| ())
+    }
+
+    /// Stop watching for activity.
+    pub fn unwatch_motion(&mut self) -> Result<(), spi::Error> {
+        self.write(reg::INT_ENABLE0, 0)?;
+        self.write(reg::INT_ENABLE1, 0)?;
+        self.motion_seen().map(|_| ())
+    }
+
+    /// Whether activity was seen since the last call (and clear the latch).
+    pub fn motion_seen(&mut self) -> Result<bool, spi::Error> {
+        let mut status = [0u8; 3];
+        self.read(reg::INT_STA0, &mut status)?;
+        // Activity is bit 12 of (status1 << 8 | status0).
+        Ok(status[1] & 0x10 != 0)
     }
 
     pub fn id(&mut self) -> Result<u8, spi::Error> {

@@ -166,6 +166,8 @@ pub mod gipc {
 
 /// Interrupt numbers of the SCP.
 pub mod irq {
+    /// The external interrupt controller (MediaTek's descriptor `0x721a3`).
+    pub const EINT: usize = 6;
     pub const TIMER0: usize = 15;
     /// Core 0's watchdog, before it resets the SCP (MediaTek's `0x7219d`).
     pub const WATCHDOG: usize = 37;

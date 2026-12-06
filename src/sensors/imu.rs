@@ -37,6 +37,33 @@ const EVENTS: [u8; 7] = [
     sensor::STATIONARY_DETECT,
     sensor::MOTION_DETECT,
 ];
+/// The SH5001's INT0 reaches the SCP as external interrupt 2 (MediaTek's
+/// "eint_num" for it, and tested).
+const IMU_EINT: usize = 2;
+/// The activity threshold, in counts of 1.95 mg: about 80 mg.
+const WATCH_THRESHOLD: u16 = 40;
+/// The largest spread of |acceleration| in a batch that still counts as
+/// lying still, in m/s² (about 30 mg).
+const STILL_SPREAD: f32 = 0.3;
+/// How long the phone must have been still before the hub stops reading.
+const STILL_BEFORE_WATCH_NS: u64 = 2_000_000_000;
+/// After the IMU wakes the hub, how long it reads before watching again.
+const WATCH_HOLD_NS: u64 = 5_000_000_000;
+/// Times the hub watched, and times the IMU woke it.
+pub static WATCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub static WOKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Why the hub last did not watch, for the log: bit 0 FIFO on, 1 only events,
+/// 2 still, 3 still long enough, 4 past the hold.
+pub static WATCH_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Whether only event sensors are on: they report nothing while the phone is
+/// still, so the hub may stop reading the IMU and let its activity detector
+/// wake it. The FIFO keeps the last 0.77 s meanwhile, so the motion that wakes
+/// the hub (a chop, a first step) is still read in full.
+fn only_events() -> bool {
+    !CONTINUOUS.iter().any(|t| on(*t)) && EVENTS.iter().any(|t| on(*t))
+}
+
 /// How long event sensors alone let samples wait in the IMU's FIFO before the
 /// hub reads them: a gesture or a step is reported at most this late.
 const EVENT_BATCH_NS: u64 = 200_000_000;
@@ -132,6 +159,11 @@ pub async fn run() {
     let mut fifo_on = false;
     let mut read_errors = 0u32;
     let mut last_read: Option<u64> = None;
+    // Stream at first, so the motion state settles before the hub watches.
+    let mut watch_after = 0u64;
+    // Since when the acceleration's magnitude has stayed within STILL_SPREAD
+    // across whole batches: a stillness test that needs no attitude.
+    let mut still_since: Option<u64> = None;
     let mut last_frame_t = 0u64;
     let mut pace = Pace { last: [0; sensor::COUNT], half_frame_ns: (NOMINAL_FRAME_NS / 2.0) as u64 };
     loop {
@@ -151,10 +183,43 @@ pub async fn run() {
             hub::CHANGED[hub::group::IMU].wait().await;
             continue;
         };
+        let now = hub::now_ns();
+        WATCH_STATE.store(
+            u32::from(fifo_on)
+                | u32::from(only_events()) << 1
+                | u32::from(still_since.is_some()) << 2
+                | u32::from(still_since.is_some_and(|t| now > t + STILL_BEFORE_WATCH_NS)) << 3
+                | u32::from(now > watch_after) << 4,
+            Ordering::Relaxed,
+        );
+        if fifo_on
+            && only_events()
+            && still_since.is_some_and(|t| now > t + STILL_BEFORE_WATCH_NS)
+            && now > watch_after
+            && imu.watch_motion(WATCH_THRESHOLD).is_ok()
+        {
+            WATCHES.fetch_add(1, Ordering::Relaxed);
+            crate::eint::enable(IMU_EINT, true);
+            let woke = matches!(
+                select(crate::eint::wait(IMU_EINT), hub::CHANGED[hub::group::IMU].wait()).await,
+                embassy_futures::select::Either::First(_)
+            );
+            crate::eint::disable(IMU_EINT);
+            let _ = imu.unwatch_motion();
+            if woke {
+                WOKEN.fetch_add(1, Ordering::Relaxed);
+            }
+            watch_after = hub::now_ns() + WATCH_HOLD_NS;
+            // The FIFO has overflowed: its frames are the last 0.77 s.
+            last_read = None;
+            still_since = None;
+            continue;
+        }
         if !fifo_on {
             if imu.fifo_start().is_err() {
                 log!(30, 3, "sh5001 fifo start failed");
             }
+
             fifo_on = true;
             last_read = None;
         }
@@ -187,6 +252,19 @@ pub async fn run() {
             }
         }
         last_read = Some(read_at);
+        // Stillness, from this batch's spread of |acceleration|.
+        if n > 0 {
+            let (low, high) = frames[..n].iter().fold((f32::MAX, f32::MIN), |(low, high), f| {
+                let a = f.acc.map(|c| sh5001::acc_milli_si(c) as f32 / 1000.0);
+                let m = libm::sqrtf(a.iter().map(|c| c * c).sum());
+                (low.min(m), high.max(m))
+            });
+            if high - low < STILL_SPREAD {
+                still_since.get_or_insert(read_at);
+            } else {
+                still_since = None;
+            }
+        }
         // One notification for the whole batch.
         hub::begin_burst();
         for (i, sample) in frames[..n].iter().enumerate() {

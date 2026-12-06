@@ -492,15 +492,45 @@ once more. **tested**
 
 MediaTek's firmware lists three SH5001 sensors in a table at SRAM `0xba800`,
 as (id, name, vendor) triples: `0x801` "sh5001_acc", `0x802` "sh5001_gyro" and
-`0x410` "sh5001_any_motion", all "senodia". The table is followed by an "A" and
-a "G" entry, probably the axis maps. Any motion uses the chip's interrupt
-through the SCP's external interrupts (EINT), whose driver's messages ("[EINT]
-driver init", "[EINT] num err", "pol para err", an `eint_num` setting) are in
-the image. The accelerometer then watches for motion itself, and the hub need
-not sample it. The driver's log strings are tokenised: no code refers to them
-directly. The register writes, the interrupt line and the EINT controller are
-still to be found. Ours computes motion, significant motion and stillness from
-samples instead. **open**
+`0x410` "sh5001_any_motion", all "senodia". Its driver's log strings are
+tokenised: no code refers to them directly.
+
+**The chip configuration** is a table in MediaTek's DRAM image (at `0xb000`,
+mapped at `0x20_0000`): (property name, value) pairs per chip, starting with
+"name". The SH5001 is on bus 1 (SPI1), direction 0, `eint_num` 2. The ST480MS
+is on bus 0 at `0x0c`, direction 1. The STK3ABX light and proximity sensor is on
+bus 0 at `0x48`, with `eint_num` 11 but polled for both light and proximity,
+debounce 200, proximity thresholds high 2000 and low 1800. The table also has
+entries for parts this phone does not carry (BMI2xy, SH3001, QMC6308,
+UCS146E1). **tested** (read)
+
+**The external interrupt controller** (EINT) is at `0x7002_d000`, and its
+interrupt is the SCP's 6 (descriptor `0x721a3`). From MediaTek's driver
+(`0x2010`-`0x2318`), per 32 lines: status `+0x000`, acknowledge `+0x040`, mask
+set `+0x0c0` and clear `+0x100`, level `+0x180` and edge `+0x1c0`, active high
+`+0x340` and low `+0x380`, enable for the SCP's domain `+0x400` (plus `0x20`
+per core), debounce from `+0x700`. Its start-up masks and acknowledges every
+line. **tested**
+
+**The SH5001's INT0 is EINT 2.** The accelerometer's data-ready interrupt,
+routed to INT0, fired line 2 and nothing else. **tested**
+
+**Watching instead of reading.** Senodia's reference driver has the whole
+interrupt block: enable `0x40`/`0x41`, configuration `0x42` (bit 7 active low,
+6 not latched, 4 cleared by any read, 3/2 INT1 open drain/driven, 1/0 the same
+for INT0), pin map `0x66`/`0x67`, status `0x16`-`0x1a`. It also covers activity
+and inactivity (`0x4d`, thresholds `0x54`-`0x59`), significant motion,
+single and double tap, orientation, flat, high-g, low-g and free fall. When
+only event sensors are on (gestures, steps, motion) and the phone has been
+still for 2 s, the hub arms the activity interrupt (any axis, 40 counts ≈
+80 mg, two samples, latched) and stops reading. The FIFO keeps streaming and
+always holds the last 0.77 s. When the phone moves, EINT 2 wakes the hub, which
+reads the FIFO, motion onset included, and streams for at least 5 s. Tried by
+hand: lying still the hub woke 4-5 times a second instead of 14-27, and a
+double chop after lying still toggled the flashlight. Stillness is judged from
+the spread of |acceleration| in each batch (under 0.3 m/s²): our motion
+detector, which works from linear acceleration, never settled on a desk.
+**tested**
 
 ### Wake-ups
 
