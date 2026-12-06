@@ -36,7 +36,11 @@ pub mod clk {
     use super::Reg;
     pub const BASE: usize = 0x7002_1000;
     /// Clock gates: set bits enable the clock.
+    /// Peripheral clock gates: reads the open ones; writing a 1 opens that
+    /// gate (MediaTek's code writes single bits here).
     pub const CG: Reg = Reg(BASE + 0x30);
+    /// Writing a 1 closes that gate (MediaTek's driver, e.g. `0xe2e0`).
+    pub const CG_CLEAR: Reg = Reg(BASE + 0x58);
     pub const CG_TIMER_MCLK: u32 = 1 << 0;
     pub const CG_TIMER_BCLK: u32 = 1 << 1;
 }

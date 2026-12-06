@@ -314,7 +314,7 @@ impl Gate {
         critical_section::with(|_| {
             for bit in 0..32 {
                 if bits & (1 << bit) != 0 && GATE_USERS[bit].fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 0 {
-                    clk::CG.modify(|v| v | (1 << bit));
+                    clk::CG.write(1 << bit);
                 }
             }
         });
@@ -327,7 +327,9 @@ impl Drop for Gate {
         critical_section::with(|_| {
             for bit in 0..32 {
                 if self.0 & (1 << bit) != 0 && GATE_USERS[bit].fetch_sub(1, core::sync::atomic::Ordering::Relaxed) == 1 {
-                    clk::CG.modify(|v| v & !(1 << bit));
+                    // Writing 0 to the gate register closes nothing: it only
+                    // sets. The clear register does.
+                    clk::CG_CLEAR.write(1 << bit);
                 }
             }
         });
