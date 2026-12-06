@@ -488,6 +488,20 @@ run cached copies of it. After flashing a different firmware (MediaTek's
 included), the first boot may still run stale cached code and fail: reboot
 once more. **tested**
 
+### MediaTek's SH5001 sensors and its interrupt
+
+MediaTek's firmware lists three SH5001 sensors in a table at SRAM `0xba800`,
+as (id, name, vendor) triples: `0x801` "sh5001_acc", `0x802` "sh5001_gyro" and
+`0x410` "sh5001_any_motion", all "senodia". The table is followed by an "A" and
+a "G" entry, probably the axis maps. Any motion uses the chip's interrupt
+through the SCP's external interrupts (EINT), whose driver's messages ("[EINT]
+driver init", "[EINT] num err", "pol para err", an `eint_num` setting) are in
+the image. The accelerometer then watches for motion itself, and the hub need
+not sample it. The driver's log strings are tokenised: no code refers to them
+directly. The register writes, the interrupt line and the EINT controller are
+still to be found. Ours computes motion, significant motion and stillness from
+samples instead. **open**
+
 ### Wake-ups
 
 Counted by the executor and by interrupt (logged every 20 s). With Linux's
