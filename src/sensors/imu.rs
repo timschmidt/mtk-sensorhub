@@ -125,7 +125,7 @@ async fn send(t: u8, now: u64, values: [i32; 6]) {
 fn detectors_wanted() -> u16 {
     let mut mask = 0;
     if on(sensor::GLANCE_GESTURE) {
-        mask |= sh5001::int::DOUBLE_TAP | sh5001::int::TAP;
+        mask |= sh5001::int::DOUBLE_TAP | sh5001::int::SINGLE_TAP | sh5001::int::TAP;
     }
     if on(sensor::FREEFALL) {
         mask |= sh5001::int::FREE_FALL;
@@ -179,6 +179,9 @@ const FALL_BELOW: f32 = 0.3 * 9.806_65;
 const FALL_NS: u64 = 80_000_000;
 const LANDED: f32 = 0.7 * 9.806_65;
 
+/// When the last single tap was, in ms (wrapping).
+static LAST_TAP_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// Whether the phone was last reported flat, and when the flat detector last
 /// fired: it repeats while the phone lies flat, and says nothing when it stops.
 static FLAT_STATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -217,7 +220,18 @@ async fn serve_detectors(imu: &mut Sh5001) -> u16 {
     FIRED.fetch_or(u32::from(fired), Ordering::Relaxed);
     crate::eint::rearm(IMU_EINT);
     let now = hub::now_ns();
-    if fired & sh5001::int::DOUBLE_TAP != 0 && on(sensor::GLANCE_GESTURE) {
+    // A double tap: the chip's own, or two of its single taps 100-700 ms
+    // apart (its double-tap timing has not been worked out).
+    let mut double = fired & sh5001::int::DOUBLE_TAP != 0;
+    if fired & sh5001::int::SINGLE_TAP != 0 {
+        let now_ms = (now / 1_000_000) as u32;
+        let gap = now_ms.wrapping_sub(LAST_TAP_MS.swap(now_ms, Ordering::Relaxed));
+        if (100..700).contains(&gap) {
+            double = true;
+            LAST_TAP_MS.store(0, Ordering::Relaxed);
+        }
+    }
+    if double && on(sensor::GLANCE_GESTURE) {
         DETECTED.fetch_add(1, Ordering::Relaxed);
         send(sensor::GLANCE_GESTURE, now, [1, 0, 0, 0, 0, 0]).await;
     }
@@ -289,6 +303,9 @@ pub async fn run() {
             }
         }
         let wanted = detectors_wanted();
+        if wanted != armed {
+            let _ = imu.set_fast(wanted & sh5001::int::DOUBLE_TAP != 0);
+        }
         if wanted != armed && imu.set_interrupts(wanted).is_ok() {
             if wanted != 0 && armed == 0 {
                 crate::eint::enable(IMU_EINT, true);

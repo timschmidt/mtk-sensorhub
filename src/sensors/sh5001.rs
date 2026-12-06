@@ -74,7 +74,7 @@ const ACTIVITY_THRESHOLD: u16 = 40;
 /// a second within 500 ms makes a double tap. Tried by hand: at 125 Hz finger
 /// taps are hardly ever seen (one single tap in eight), so the hub does not
 /// offer double tap.
-const TAP_THRESHOLD: u16 = 150;
+const TAP_THRESHOLD: u16 = 100;
 const TAP_DURATION_MS: u8 = 100;
 const TAP_QUIET_MS: u8 = 20;
 const DOUBLE_TAP_WINDOW_MS: u16 = 500;
@@ -84,6 +84,9 @@ const FREE_FALL_MS: u8 = 50;
 
 pub struct Sh5001 {
     spi: Spi,
+    /// The accelerometer at 440 Hz for the tap detector, its FIFO samples
+    /// downsampled to 110 Hz.
+    fast: bool,
 }
 
 /// One reading: accelerometer then gyroscope, x, y, z, raw counts.
@@ -95,7 +98,7 @@ pub struct Sample {
 
 impl Sh5001 {
     pub fn new() -> Self {
-        Sh5001 { spi: Spi::new(1, spi::Mode::Three, 32) }
+        Sh5001 { spi: Spi::new(1, spi::Mode::Three, 32), fast: false }
     }
 
     pub fn read(&mut self, reg: u8, out: &mut [u8]) -> Result<(), spi::Error> {
@@ -155,6 +158,16 @@ impl Sh5001 {
         self.take_interrupts().map(|_| ())
     }
 
+    /// Run the accelerometer at 440 Hz (the tap detector sees short taps at
+    /// 110 Hz rarely) while keeping the FIFO's rate, or back at 110 Hz.
+    pub fn set_fast(&mut self, fast: bool) -> Result<(), spi::Error> {
+        const ODR_440HZ: u8 = 0x01;
+        const ODR_110HZ: u8 = 0x03;
+        self.fast = fast;
+        self.modify(reg::ACC_CONF1, 0xf0, if fast { ODR_440HZ } else { ODR_110HZ })?;
+        self.write(reg::FIFO_CONF4, if fast { 0x80 | 1 << 4 } else { 0 })
+    }
+
     /// Enable exactly the detectors in `mask` (`int::*`).
     pub fn set_interrupts(&mut self, mask: u16) -> Result<(), spi::Error> {
         self.write(reg::INT_ENABLE0, mask as u8)?;
@@ -209,8 +222,9 @@ impl Sh5001 {
         /// Watermark (unused: no interrupt line), the reference's 120 bytes.
         const WATERMARK: u16 = 120;
         self.modify(reg::FIFO_CONF0, 0xff, RESET)?;
-        // No down-sampling: every output sample.
-        self.write(reg::FIFO_CONF4, 0)?;
+        // Every output sample; or, with the accelerometer at 440 Hz, every
+        // fourth of its (bit 7 enables, bits 4-6 = 1 is a quarter).
+        self.write(reg::FIFO_CONF4, if self.fast { 0x80 | 1 << 4 } else { 0 })?;
         self.modify(reg::FIFO_CONF2, 0x88, ((WATERMARK >> 8) as u8) & 0x07)?;
         self.write(reg::FIFO_CONF3, CHANNELS)?;
         self.write(reg::FIFO_CONF1, WATERMARK as u8)?;

@@ -724,9 +724,17 @@ data-ready bits, FIFO watermark, significant motion and the tap engine
   holds the rest. Two or three drops gave five events, the bounces included.
   **tested**
 - **Taps**: at 125 Hz behind the 50 Hz filter, finger taps hardly register
-  (one single tap in about eight, at thresholds of 1.5, 0.6 and 0.3 g). Double
-  tap (`GLANCE_GESTURE`) is therefore not offered. A higher output rate while
-  it is enabled may change this. **open**
+  (one single tap in about eight, at thresholds of 1.5, 0.6 and 0.3 g). With
+  the accelerometer at 440 Hz while double tap is on (`ACC_CONF1` rate code 1;
+  the FIFO keeps 110 Hz with `FIFO_CONF4` = `0x90`: bit 7 enables the
+  accelerometer's downsampling, bits 4-6 = 1 a quarter) and the tap engine
+  enabled (bit 13), single taps register: 7 interrupts for 10 taps in one
+  round, though only 2 in the next. The chip never reported a double tap, and
+  pairing single taps in firmware (100-700 ms apart) found none: the engine
+  seems to hold single taps back while it waits out its own double-tap
+  window, whose registers (`0x51`-`0x53`) are not understood. Streaming is
+  unaffected by the faster rate. Double tap (`GLANCE_GESTURE`) stays unlisted.
+  **open**
 - Orientation, high-g, low-g, inactivity and significant motion are
   configurable the same way and not yet used. **open**
 
