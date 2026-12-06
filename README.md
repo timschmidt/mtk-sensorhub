@@ -39,8 +39,9 @@ kernel works with it:
   detector (MediaTek's "flat" sensor) and free fall (MediaTek's "freefall");
 - the instruction cache, TCM ports, branch prediction and MPU as MediaTek's
   firmware sets them;
-- deep sleep: the hub spends 97-100 % of its idle time on the sleep clock, as
-  MediaTek's firmware does (99 %), woken only through the clock controller;
+- deep sleep, at least as deep as MediaTek's: on the sleep clock 99.6 % of the
+  time idle (MediaTek's 100 %) and 94-95 % while streaming the IMU at 50 Hz
+  (MediaTek's 93.5 %); see docs/HARDWARE.md, "Deep sleep";
 - a log, through a kernel message that the kernel prints.
 
 Not yet: taps at the IMU's rate; voice wake-up and the other

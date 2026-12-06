@@ -76,6 +76,13 @@ static REQUESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 pub static HELD_AWAKE: AtomicU32 = AtomicU32::new(0);
 /// Waits kept out of deep sleep because a message of ours was still unread.
 pub static UNREAD_HOLDS: AtomicU32 = AtomicU32::new(0);
+/// The last unread pins seen: mailbox << 24 | pins.
+pub static UNREAD_PINS: AtomicU32 = AtomicU32::new(0);
+static UNREAD_SINCE_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+const CONTROL_REPLY_HOLD_MS: u32 = 100;
+/// How long to look for our messages being taken before deciding: 2 ms.
+const UNREAD_POLLS: u32 = 40;
+const UNREAD_POLL_US: u32 = 50;
 
 /// For experiments: make the sleep request even under an awake lock.
 const EXPERIMENT_ALWAYS_REQUEST: bool = false;
@@ -98,9 +105,57 @@ pub fn before_sleep() {
     // Nor while a message of ours is unread: the kernel reads the mailboxes
     // (SRAM) without waking us first (its receive side has no awake lock), and
     // in deep sleep it read zeros, which poisoned its clock filter.
-    let unread = (0..crate::regs::mbox::COUNT).any(|m| crate::regs::mbox::outgoing(m).read() != 0);
+    // A control reply the kernel no longer waits for (it gives up after
+    // 100 ms) may stay unread for good (seen once jellystar-iio was unloaded):
+    // it holds deep sleep off for at most CONTROL_REPLY_HOLD_MS. Everything
+    // else the kernel reads in its interrupt handler, sooner or later, and
+    // holds it off until read.
+    let reply = crate::ipi::outgoing(crate::ipi::id::SENSOR_CTRL_OUT);
+    // The kernel takes a message within a fraction of a millisecond, but its
+    // taking it does not interrupt us: rather than wait for the next timer in
+    // a light sleep, look again for a little while.
+    for _ in 0..UNREAD_POLLS {
+        let pending = (0..crate::regs::mbox::COUNT).any(|m| {
+            let mut pins = crate::regs::mbox::outgoing(m).read();
+            if m == reply.mbox {
+                pins &= !(1 << reply.bit);
+            }
+            pins != 0
+        });
+        if !pending {
+            break;
+        }
+        crate::time::spin_micros(UNREAD_POLL_US);
+    }
+    let now_ms = (crate::hub::now_ns() / 1_000_000) as u32;
+    let mut raised = 0;
+    let mut reply_raised = false;
+    for m in 0..crate::regs::mbox::COUNT {
+        let mut pins = crate::regs::mbox::outgoing(m).read();
+        if m == reply.mbox && pins & (1 << reply.bit) != 0 {
+            reply_raised = true;
+            pins &= !(1 << reply.bit);
+        }
+        if pins != 0 {
+            raised = (m as u32) << 24 | pins & 0xff_ffff;
+        }
+    }
+    let reply_held = if reply_raised {
+        let since = UNREAD_SINCE_MS.load(Ordering::Relaxed);
+        if since == u32::MAX {
+            UNREAD_SINCE_MS.store(now_ms, Ordering::Relaxed);
+            true
+        } else {
+            now_ms.wrapping_sub(since) < CONTROL_REPLY_HOLD_MS
+        }
+    } else {
+        UNREAD_SINCE_MS.store(u32::MAX, Ordering::Relaxed);
+        false
+    };
+    let unread = raised != 0 || reply_held;
     if unread {
         UNREAD_HOLDS.fetch_add(1, Ordering::Relaxed);
+        UNREAD_PINS.store(raised, Ordering::Relaxed);
     }
     let allowed = EXPERIMENT_ALWAYS_REQUEST
         || (AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed) && !unread);

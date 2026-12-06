@@ -117,6 +117,7 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
     spawner.spawn(sensors::light::run().unwrap());
     spawner.spawn(sensors::magnetic::run().unwrap());
     spawner.spawn(status().unwrap());
+    spawner.spawn(ipi::watch_pins().unwrap());
 
     loop {
         let message = ipi::INBOX.receive().await;
@@ -176,7 +177,8 @@ async fn status() {
         );
         let (synced, rings, sent, refused) = hub::status();
         log!(9, 0, "MCTREN {:x} gated {}", csr_read!(0x7c0), u8::from(clock::CLOCK_GATED.load(core::sync::atomic::Ordering::Relaxed)));
-        log!(9, 0, "unread holds {}", power::UNREAD_HOLDS.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "reraised {}", ipi::RERAISED.load(core::sync::atomic::Ordering::Relaxed));
+        log!(9, 0, "unread holds {} {:x}", power::UNREAD_HOLDS.load(core::sync::atomic::Ordering::Relaxed), power::UNREAD_PINS.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "held awake {} locks {}", power::HELD_AWAKE.load(core::sync::atomic::Ordering::Relaxed), power::AWAKE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "eint {} seen {:x}", eint::COUNT.load(core::sync::atomic::Ordering::Relaxed), eint::SEEN.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "clock unstable {}", time::UNSTABLE_READS.load(core::sync::atomic::Ordering::Relaxed));

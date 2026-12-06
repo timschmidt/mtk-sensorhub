@@ -320,6 +320,41 @@ dead ends included. What made it work:
    mailbox pin is still raised. **tested**
 4. Also no deep sleep while the kernel holds an awake lock, or while its sleep
    control forbids it. **tested**
+5. **Both MediaTek's firmware and ours read as zeros from Linux while
+   asleep.** 49 of 50 reads of MediaTek's vector table at `0x1000` returned
+   zeros while it slept; the one that didn't caught it awake. So holding deep
+   sleep until our messages are read is necessary, not a workaround. What
+   kept us awake long was waiting for the read in a light sleep: the kernel's
+   taking a message raises no interrupt for us, so the hub slept lightly until
+   its next timer. It now polls for up to 2 ms (the kernel normally takes a
+   message within a fraction of a millisecond) and then sleeps deeply.
+   **tested**
+6. **The SCP-to-SPM signal.** MediaTek's send (`0x3344`, calling `0xda00`)
+   sets bit 0 of system configuration `+0x90` before raising the pin; the
+   kernel clears it after reading, writing `0xff` to `+0x94`
+   (`SCP_TO_SPM_REG`, "patch: clear SPM interrupt"). We do the same now. On its
+   own it changed nothing measurable. **tested**
+7. **Pins left unread.** Now and then the kernel never takes one of our
+   messages: a log message (message 8) and a control reply (message 30, once
+   `jellystar-iio` was unloaded). Every later message on that pin waits behind
+   it, and the hub could not sleep deeply. A pin still raised after 100 ms is
+   raised again, which gets it taken. A control reply holds deep sleep off for
+   at most 100 ms, since the kernel stops waiting for it after that.
+   **tested**
+
+**Power, measured against MediaTek's firmware** (share of 20,000 samples of
+the clock select on the sleep clock, three runs each; iio-sensor-proxy and
+jellystar-iio unloaded; sensors enabled through `/dev/hf_manager` at 20 ms,
+no batching):
+
+| Scenario | MediaTek's | ours |
+|---|---|---|
+| Idle | 100.0 % | 99.6 % |
+| Accelerometer, 50 Hz | 93.5 % | 94.2 % |
+| Accelerometer and gyroscope, 50 Hz | 93.6 % | 94.7 % |
+
+Both delivered every sample with sane timestamps (ours 47 events/s, its 50).
+**tested**
 
 Data notifications now also carry the ring's latest write position, read
 when the mailbox takes the message. The kernel reads from its position up to

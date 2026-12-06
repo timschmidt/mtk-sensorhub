@@ -173,6 +173,9 @@ fn slot(m: usize, word: usize) -> *mut u32 {
 #[derive(Debug)]
 pub struct Busy;
 
+/// System configuration `+0x90`: bit 0 raises the SCP-to-SPM interrupt.
+const SCP_TO_SPM_SET: usize = 0x7002_4090;
+
 
 /// Send `data` as message `id`, if the kernel has taken the last one.
 pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
@@ -186,7 +189,13 @@ pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
             unsafe { slot(pin.mbox, pin.word + i).write_volatile(word) };
         }
         core::sync::atomic::fence(Ordering::SeqCst);
-
+        // As MediaTek's send (its 0x3344, calling 0xda00): raise the SCP-to-SPM
+        // signal too, which wakes the application processor to take the
+        // message at once; the kernel clears it (SCP_TO_SPM_REG, +0x94) after
+        // reading. Without it an idle application processor took the message
+        // only when something else woke it, and the hub, which must not sleep
+        // deeply while a message is unread, stayed awake meanwhile.
+        crate::regs::Reg(SCP_TO_SPM_SET).modify(|v| v | 1);
         mbox::outgoing(pin.mbox).write(1 << pin.bit);
         Ok(())
     })
@@ -196,6 +205,29 @@ pub fn try_send(id: u8, data: &[u32]) -> Result<(), Busy> {
 pub async fn send(id: u8, data: &[u32]) {
     while try_send(id, data).is_err() {
         embassy_time::Timer::after_micros(200).await;
+    }
+}
+
+/// Pins raised again because the kernel had left them unread.
+pub static RERAISED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Every 100 ms, raise again any of our pins still raised since the last look:
+/// now and then the kernel never services one (its interrupt lost?), and the
+/// message stays unread for good, and every later one behind it.
+#[embassy_executor::task]
+pub async fn watch_pins() {
+    let mut seen = [0u32; mbox::COUNT];
+    loop {
+        embassy_time::Timer::after_millis(100).await;
+        for (m, last) in seen.iter_mut().enumerate() {
+            let pins = mbox::outgoing(m).read();
+            let stuck = pins & *last;
+            if stuck != 0 {
+                RERAISED.fetch_add(1, Ordering::Relaxed);
+                mbox::outgoing(m).write(stuck);
+            }
+            *last = pins;
+        }
     }
 }
 
