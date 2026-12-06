@@ -448,6 +448,17 @@ What remains is the fetch failing after a clock-gated wake: instruction memory
 (SRAM or the I-cache) seems to be invalid for a while after the core restarts.
 **open**
 
+**The I-cache and the wake fault** (2026-12-06): with bit 7 and the I-cache
+off (`MCTREN` = `0x1c0`), the hub ran through clock-gated sleep with no fault
+and no reset. Too slow to complete the kernel's sensor set-up, though, and
+still 0 % on the sleep clock. With the I-cache on and invalidated just before
+every gated `wfi`, it faulted at `0x1000` as before. So stale lines alone do not
+explain it. A better fit: right after the wake, SRAM is not ready yet. An
+uncached fetch seems to wait it out, while a cache refill takes the invalid
+word and keeps it, so the core faults on the cached line again and again.
+How MediaTek's firmware, which runs with the caches on, avoids this is still
+unknown. **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,

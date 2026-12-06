@@ -90,6 +90,10 @@ pub fn before_sleep() {
         // waits, as MediaTek's idle path has it (0x9474-0x9480).
         // SAFETY: the VIC's per-group delivery; restored in `after_sleep`.
         unsafe { core::arch::asm!("csrw 0x5e0, zero") };
+        // The I-cache seems to lose its contents in clock-gated sleep while
+        // keeping its lines valid (the first fetch after waking read garbage;
+        // without the cache it did not): empty it first.
+        crate::cache::op(crate::cache::INVALIDATE_ICACHE);
     } else {
         // A gated `wfi` without the sleep request faulted on waking (its first
         // fetch, at the trap vector, read garbage): wait ungated instead.

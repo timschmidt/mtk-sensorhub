@@ -48,6 +48,9 @@ pub const FLUSH_DCACHE: u32 = 0x1c;
 pub const BARRIER_ICACHE: u32 = 0x00;
 pub const BARRIER_DCACHE: u32 = 0x10;
 
+/// Experiment: run without the I-cache (deep-sleep wake faults).
+const ICACHE: bool = true;
+
 pub fn init() {
     init_mpu();
     csr_set!(csr::MCTREN, MCTREN_MPU);
@@ -68,7 +71,9 @@ pub fn init() {
         fn _icache_on(bits: u32);
     }
     // SAFETY: the routine only sets MCTREN bits and runs cache operations.
-    unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
+    if ICACHE {
+        unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
+    }
     // MCTREN_UNKNOWN is not set: with it, no message from the kernel arrived.
 }
 
