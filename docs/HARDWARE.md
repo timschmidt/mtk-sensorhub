@@ -921,14 +921,57 @@ mailbox interrupt. The offset is then steady. **tested**
   sensor driver's "ready"; logger control (17) `"LOG"` + 1, a 1.5 MB log buffer
   in DRAM and its size; and the modem link (3) `0x20000` with its shared memory
   at `0x8e810000`. **seen**
-- **The modem link (3)** belongs to the kernel's `ccci_fsm_scp` module. From
-  its binary: the SCP answers on the same link with its state, and the module
-  logs "SCP boot up", "SCP reset detected" or "MD INVALID, scp send ack to ap"
-  by the state, and passes the news to the modem (CCCI message 283); the
-  shared memory it hands over is CCISM, ring buffers between the modem and the
-  SCP. Ours does not answer, so the modem never hears that the SCP side is
-  up; what the modem would send the SCP there (MediaTek's firmware serves it)
-  is not known. **seen** (whether the modem misses it: **open**)
+- **The modem link (3)** belongs to the kernel's `ccci_fsm_scp` module; ours
+  serves it now (`src/ccci.rs`). See "The modem link" below. **tested**
+
+## The modem link
+
+MediaTek's firmware serves the kernel's modem link (CCCI over shared memory,
+"CCISM") from its task "CC_I" (`0xb000`-`0xc100`). Read from its code, with
+addresses, in the analysis kept with the session notes; the parts that matter:
+
+- **Messages.** Kernel to SCP on IPI 3, `{u16 md_id, u16 op, u32 data}` (two
+  words on this phone: the magic words in the kernel's header are not sent,
+  and MediaTek's firmware does not check them). Replies on IPI 7,
+  `{u16 md_id, u16 op = 0 (SCP_STATE), u32 state}`. MediaTek's firmware
+  handles op 1 MD_STATE (on 0, "invalid", it answers STOP = 3; on 2, "ready",
+  it reads the ring), op 2 SHM_INIT (lays out the ring, answers RBREADY = 2),
+  op 3 SHM_RESET (zeroes the ring positions), op 4 log level, op 7 a test
+  packet on channel 5, op 8 an assert test (answers BOOTING = 1). It never
+  sends BOOTING by itself: the kernel assumes it when the SCP starts.
+- **The handshake.** When the SCP starts and the modem is up, the kernel tells
+  the modem (CCISM_SHM_INIT); the modem acknowledges; the kernel clears the
+  region (32 KiB at `0x8e810000`) and sends SHM_INIT with its address; the SCP
+  answers RBREADY; the kernel tells the modem CCISM_SHM_INIT_DONE; the modem
+  confirms, and the kernel forwards that to the SCP as MD_STATE 2. Without an
+  answer to MD_STATE 0 the kernel never clears its sync flag, so after a modem
+  restart it would not run the handshake again.
+- **The ring** is the kernel's `struct ccci_ringbuf`, one for the modem, at the
+  start of the region, `0x4428` bytes: two `0xEE0000EE` words; the control block
+  {modem-to-SCP read, write, length `0x4000`; SCP-to-modem read, write, length
+  `0x400`}; the two buffers; two `0xFF0000FF` words. A packet is `0xAABBAABB`, a
+  length, a 16-byte CCCI header (channel in bits 0-11 of its third word,
+  sequence number in bits 16-30), the payload padded to 8 bytes, and two
+  `0xCCDDEEFF` words. (MediaTek's firmware also reads a key "SCP_SMEM" and an
+  address from CCIF2's data registers `0x6023c100`-`0x108`, written by the
+  secure firmware, and falls back to the message's address; both agree.)
+- **CCIF2.** The SCP plays the application processor's side of CCIF2, seen at
+  `0x6023c000` (the modem's side at `0x6023d000`). Its interrupt is SCP IRQ 34.
+  To receive: read the channel from `+0x10`, write it back to `+0x14`, empty the
+  ring. To send: write the packet, then raise channel 0 (`+0x04` bit 0, then
+  write 0 to `+0x0c`).
+- **No user.** In MediaTek's image nothing uses the link beyond that: channel
+  2 (a modem state notice) goes to a logger, channel 4 is echoed on channel 5,
+  and channels 6, 8, 10 and 12 go to a callback table that nothing fills.
+
+Ours does the same minus the logging and the echo test: it lays out the ring,
+answers RBREADY, STOP and BOOTING as MediaTek's does, and takes whatever the
+modem writes off the ring when CCIF2 interrupts. Tried on the phone after a
+hub restart: the kernel ran the whole handshake (the ring header is in place,
+read back through `phys-read`; MD_STATE 2 arrived), the modem stayed on LTE
+with data working, and idle stayed at 100 % on the sleep clock. The modem has
+not sent anything on the ring since (IRQ 34 never fired). A modem restart (the
+STOP answer) is **untested**; the handshake is **tested**.
 
 ## Quirks on the Linux side
 

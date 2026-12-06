@@ -44,6 +44,8 @@ kernel works with it:
   at once: 87 % against its 79 %); see docs/HARDWARE.md, "Deep sleep";
 - light and proximity reported on change, the magnetometer pipelined at the
   rate asked;
+- the modem's link to the hub (CCCI shared-memory ring), served as
+  MediaTek's firmware serves it;
 - a log, through a kernel message that the kernel prints.
 
 Not yet: taps at the IMU's rate; voice wake-up and the other
