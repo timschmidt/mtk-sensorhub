@@ -504,6 +504,14 @@ mailbox interrupt. The offset is then steady. **tested**
   sensor driver's "ready"; logger control (17) `"LOG"` + 1, a 1.5 MB log buffer
   in DRAM and its size; and the modem link (3) `0x20000` with its shared memory
   at `0x8e810000`. **seen**
+- **The modem link (3)** belongs to the kernel's `ccci_fsm_scp` module. From
+  its binary: the SCP answers on the same link with its state, and the module
+  logs "SCP boot up", "SCP reset detected" or "MD INVALID, scp send ack to ap"
+  by the state, and passes the news to the modem (CCCI message 283); the
+  shared memory it hands over is CCISM, ring buffers between the modem and the
+  SCP. Ours does not answer, so the modem never hears that the SCP side is
+  up; what the modem would send the SCP there (MediaTek's firmware serves it)
+  is not known. **seen** (whether the modem misses it: **open**)
 
 ## Quirks on the Linux side
 
