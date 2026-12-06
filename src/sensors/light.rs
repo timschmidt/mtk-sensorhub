@@ -5,13 +5,22 @@ use embassy_time::{Duration, Timer};
 
 use super::stk3a;
 use crate::hub::{self, action, sensor};
-use crate::{clock, i2c, log};
+use crate::{calibration, clock, i2c, log};
 
-/// Proximity counts above this are "near". Uncalibrated: at rest on a desk the
-/// sensor reads about 20.
-const NEAR_COUNTS: u16 = 400;
+// Proximity counts above `calibration::NEAR` are "near", below
+// `calibration::FAR` far again (400 and 360 unless the kernel configures
+// them). Uncalibrated: at rest on a desk the sensor reads about 20.
 /// Android reports proximity as a distance in cm: near and far.
 const FAR_CM: i32 = 5;
+
+/// Diagnosis: registers 0x00-0x1f before our set-up.
+pub static REGS_BEFORE: [core::sync::atomic::AtomicU32; 8] = [const { core::sync::atomic::AtomicU32::new(0) }; 8];
+
+/// Diagnosis: the data registers 0x11-0x18 at the last reading.
+pub static CHANNELS: [core::sync::atomic::AtomicU32; 2] = [const { core::sync::atomic::AtomicU32::new(0) }; 2];
+
+/// The chip answered and took its set-up (for the self-test).
+pub static WORKING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[embassy_executor::task]
 pub async fn run() {
@@ -35,8 +44,17 @@ pub async fn run() {
             }
         }
     }
+    // Diagnosis: the registers as the last firmware left them.
+    for (k, base) in [0x00u8, 0x08, 0x10, 0x18].into_iter().enumerate() {
+        let mut v = [0u8; 8];
+        let _ = bus.read_reg(stk3a::ADDRESS, base, &mut v);
+        REGS_BEFORE[2 * k].store(u32::from_be_bytes([v[0], v[1], v[2], v[3]]), Ordering::Relaxed);
+        REGS_BEFORE[2 * k + 1].store(u32::from_be_bytes([v[4], v[5], v[6], v[7]]), Ordering::Relaxed);
+    }
     if stk3a::init(&mut bus).is_err() {
         log!(31, 3, "stk3a init failed");
+    } else {
+        WORKING.store(true, Ordering::Relaxed);
     }
     let mut state = (false, false);
     // On-change sensors, as Android has them and MediaTek's firmware reports
@@ -48,6 +66,35 @@ pub async fn run() {
             if hub::take_flush(kind) {
                 hub::send_data(kind, action::FLUSH, hub::now_ns(), [0; 6]).await;
             }
+        }
+        if calibration::take(sensor::PROXIMITY) {
+            let (near, far) = (calibration::NEAR.load(Ordering::Relaxed), calibration::FAR.load(Ordering::Relaxed));
+            hub::send_data(sensor::PROXIMITY, action::CALI, hub::now_ns(), [near, far, 0, 0, 0, 0]).await;
+        }
+        if calibration::take(sensor::LIGHT) {
+            // The raw reading becomes the calibration: it is taken under 500 lux.
+            let _ = stk3a::enable(&mut bus, true, state.1);
+            // A fresh result, which may take more than one integration.
+            let mut fresh = None;
+            for _ in 0..10 {
+                Timer::after_millis(100).await;
+                if let Ok(reading) = stk3a::read(&mut bus) {
+                    if reading.flags & stk3a::FLAG_ALS_READY != 0 {
+                        fresh = Some(reading);
+                        break;
+                    }
+                }
+            }
+            if let Some(reading) = fresh {
+                let raw = i32::from(reading.light) * stk3a::LUX_PER_COUNT_X1000;
+                if raw > 0 {
+                    calibration::LIGHT.store(raw, Ordering::Relaxed);
+                    calibration::MEASURED.fetch_add(1, Ordering::Relaxed);
+                }
+                hub::send_data(sensor::LIGHT, action::CALI, hub::now_ns(), [raw, 0, 0, 0, 0, 0]).await;
+            }
+            let _ = stk3a::enable(&mut bus, state.0, state.1);
+            last_lux = None;
         }
         let (light, proximity) = (hub::period(sensor::LIGHT), hub::period(sensor::PROXIMITY));
         let wanted = (light != 0, proximity != 0);
@@ -79,9 +126,17 @@ pub async fn run() {
             continue;
         };
         let now = hub::now_ns();
+        {
+            // Diagnosis: every data channel (0x11-0x18).
+            let mut v = [0u8; 8];
+            if bus.read_reg(stk3a::ADDRESS, 0x11, &mut v).is_ok() {
+                CHANNELS[0].store(u32::from_be_bytes([v[0], v[1], v[2], v[3]]), Ordering::Relaxed);
+                CHANNELS[1].store(u32::from_be_bytes([v[4], v[5], v[6], v[7]]), Ordering::Relaxed);
+            }
+        }
         // Only fresh results: the first integration outlasts the first poll.
         if light != 0 && reading.flags & stk3a::FLAG_ALS_READY != 0 {
-            let lux = i32::from(reading.light) * stk3a::LUX_PER_COUNT_X1000;
+            let lux = calibration::lux(i32::from(reading.light) * stk3a::LUX_PER_COUNT_X1000);
             // A change of more than 2 % (or 1 lux) since the last report.
             let changed = last_lux.is_none_or(|l| (lux - l).abs() > (l.abs() / 50).max(1000));
             if changed {
@@ -90,10 +145,11 @@ pub async fn run() {
             }
         }
         if proximity != 0 && reading.flags & stk3a::FLAG_PS_READY != 0 {
-            // Near above NEAR_COUNTS, far again below 90 % of it.
+            // Near above the near threshold, far again below the far one.
+            let counts = i32::from(reading.proximity);
             let near = match last_cm {
-                Some(0) => reading.proximity > NEAR_COUNTS * 9 / 10,
-                _ => reading.proximity > NEAR_COUNTS,
+                Some(0) => counts > calibration::FAR.load(Ordering::Relaxed),
+                _ => counts > calibration::NEAR.load(Ordering::Relaxed),
             };
             let cm = if near { 0 } else { FAR_CM };
             if last_cm != Some(cm) {

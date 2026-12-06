@@ -75,6 +75,9 @@ mod ctrl {
     pub const DISABLE: u8 = 0;
     pub const ENABLE: u8 = 1;
     pub const FLUSH: u8 = 2;
+    pub const CALI: u8 = 3;
+    pub const CONFIG: u8 = 4;
+    pub const SELF_TEST: u8 = 5;
     pub const TIMESYNC: u8 = 10;
     pub const SHARE_MEMORY: u8 = 11;
 }
@@ -96,6 +99,8 @@ mod payload {
 pub mod action {
     pub const DATA: u8 = 0;
     pub const FLUSH: u8 = 1;
+    pub const CALI: u8 = 3;
+    pub const TEST: u8 = 5;
 }
 
 /// Ring addresses, by payload type.
@@ -562,6 +567,27 @@ async fn control(message: &Message) {
                 }
                 0
             }
+            ctrl::CONFIG => {
+                let length = usize::from(bytes[3]).min(data.len());
+                if crate::calibration::configure(sensor_type, &data[..length]) {
+                    0
+                } else {
+                    -1
+                }
+            }
+            ctrl::CALI => {
+                if crate::calibration::request(sensor_type) {
+                    CHANGED[group_of(sensor_type)].signal(());
+                    0
+                } else {
+                    -1
+                }
+            }
+            ctrl::SELF_TEST => {
+                let result = self_test(sensor_type);
+                send_data(sensor_type, action::TEST, now_ns(), [result, 0, 0, 0, 0, 0]).await;
+                0
+            }
             ctrl::MASK_NOTIFY => {
                 NOTIFY_MASKED.store(true, Ordering::Relaxed);
                 MASKS.fetch_add(1, Ordering::Relaxed);
@@ -610,6 +636,18 @@ async fn kernel_notify(message: &Message) {
 }
 
 /// Handle a sensor message; false if it is not one.
+/// A sensor's self-test: 0 when its chip answers and delivers (MediaTek's
+/// firmware answers only for the magnetometer, with 0).
+fn self_test(sensor_type: u8) -> i32 {
+    use crate::sensors::{imu, light, magnetic};
+    let ok = match group_of(sensor_type) {
+        group::IMU => imu::TURNS.load(Ordering::Relaxed) > 0,
+        group::MAGNETIC => magnetic::MEASUREMENTS.load(Ordering::Relaxed) > 0 || magnetic::ID_FAILURES.load(Ordering::Relaxed) == 0,
+        _ => light::WORKING.load(Ordering::Relaxed),
+    };
+    i32::from(!ok)
+}
+
 pub async fn handle(message: &Message) -> bool {
     match message.id {
         ipi::id::SENSOR_CTRL_IN => control(message).await,

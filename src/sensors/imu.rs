@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Duration, Timer};
 
 use super::sh5001::{self, Sh5001};
+use crate::calibration;
 use crate::fusion::{self, Attitude, Bias, Chop, Motion, Steps, Tilt};
 use crate::hub::{self, GAIN, QUATERNION_GAIN, action, sensor};
 use crate::{clock, log};
@@ -303,6 +304,38 @@ async fn serve_detectors(imu: &mut Sh5001) -> u16 {
     fired
 }
 
+/// Measure a factory calibration (see `calibration`): the mean of 64 samples
+/// over about a third of a second, lying flat and still; applied at once and
+/// reported to the kernel, which keeps it.
+async fn measure_calibration(imu: &mut Sh5001, t: u8) {
+    let mut sum = [0i64; 3];
+    let mut n = 0i64;
+    for _ in 0..64 {
+        if let Ok(v) = imu.sample() {
+            for k in 0..3 {
+                sum[k] += i64::from(if t == sensor::ACCELEROMETER {
+                    sh5001::acc_milli_si(v.acc[k])
+                } else {
+                    sh5001::gyro_milli_si(v.gyro[k])
+                });
+            }
+            n += 1;
+        }
+        Timer::after_millis(5).await;
+    }
+    if n == 0 {
+        return;
+    }
+    let mean = sum.map(|s| (s / n) as i32);
+    let cali = if t == sensor::ACCELEROMETER { [mean[0], mean[1], mean[2] - 9807] } else { mean };
+    let store = if t == sensor::ACCELEROMETER { &calibration::ACC } else { &calibration::GYRO };
+    for k in 0..3 {
+        store[k].store(cali[k], Ordering::Relaxed);
+    }
+    calibration::MEASURED.fetch_add(1, Ordering::Relaxed);
+    hub::send_data(t, action::CALI, hub::now_ns(), [cali[0], cali[1], cali[2], 0, 0, 0]).await;
+}
+
 /// The soft reset of Senodia's `SH5001_ModuleReset`.
 async fn module_reset(imu: &mut Sh5001) -> Result<(), crate::spi::Error> {
     // Soft reset.
@@ -423,6 +456,11 @@ pub async fn run() {
             }
         }
         TURNS.fetch_add(1, Ordering::Relaxed);
+        for t in [sensor::ACCELEROMETER, sensor::GYROSCOPE] {
+            if calibration::take(t) {
+                measure_calibration(&mut imu, t).await;
+            }
+        }
         let wanted = detectors_wanted();
         if wanted != armed {
             let _ = imu.set_fast(wanted & sh5001::int::DOUBLE_TAP != 0);
@@ -589,8 +627,13 @@ pub async fn run() {
             bridge = false;
             last_sample = Some(now);
 
-            let acc = sample.acc.map(|c| sh5001::acc_milli_si(c) as f32 / 1000.0);
-            let raw_gyro = sample.gyro.map(|c| sh5001::gyro_milli_si(c) as f32 / 1000.0);
+            // Factory calibration first: Android's uncalibrated sensors keep it.
+            let acc = core::array::from_fn::<f32, 3, _>(|k| {
+                (sh5001::acc_milli_si(sample.acc[k]) - calibration::ACC[k].load(Ordering::Relaxed)) as f32 / 1000.0
+            });
+            let raw_gyro = core::array::from_fn::<f32, 3, _>(|k| {
+                (sh5001::gyro_milli_si(sample.gyro[k]) - calibration::GYRO[k].load(Ordering::Relaxed)) as f32 / 1000.0
+            });
             let acc_norm = libm::sqrtf(acc.iter().map(|c| c * c).sum());
             let acc_deviation = libm::fabsf(acc_norm - 9.806_65);
             if acc_norm < FALL_BELOW {

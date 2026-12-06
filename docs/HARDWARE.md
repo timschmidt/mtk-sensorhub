@@ -394,6 +394,37 @@ phone suspended (s2idle) and the hub took one mask and one unmask
 (`hub::MASKS`, `UNMASKS`). **tested** What woke it after 11 s, before the
 alarm, scrolled out of the log.
 
+**Calibration, measured against MediaTek's firmware.** The kernel's sensor hub
+protocol has control commands MediaTek's firmware serves and ours did not:
+`CALI` (3), `CONFIG` (4) and `SELF_TEST` (5), reached from user space through
+`/dev/hf_manager` actions 3 (`ENABLE_CALI`), 4 (`CONFIG_CALI`) and 5
+(`SELFTEST`), with `HF_MANAGER_REQUEST_CALI_DATA`/`TEST_DATA` ioctls to receive
+the answers (`CALI_ACTION` 3, `TEST_ACTION` 5). What MediaTek's firmware does,
+tried on the phone:
+
+- **Accelerometer.** `CONFIG` is bias (3 words, no effect) then calibration
+  (3 words, mm/s²), subtracted from the data. `CALI` reports the mean minus
+  (0, 0, g), lying flat, and applies it at once (the next readings were
+  (-6, 3, 9807)).
+- **Gyroscope.** `CONFIG` is bias (3), calibration (3), temperature (6); bias
+  and calibration both subtract. `CALI` answers only once the gyroscope runs.
+- **Magnetometer.** `CONFIG` (bias 3, calibration 6) has no effect on the
+  data; `CALI` gets no answer; `SELF_TEST` answers 0.
+- **Light.** `CONFIG` is one word c, and the light becomes raw × 500 / c: a
+  reading taken under 500 lux. `CALI` reports the raw reading and applies it.
+- **Proximity.** `CONFIG` is the near and far thresholds; `CALI` reports them
+  (2000, 1800).
+- `SELF_TEST` answers only for the magnetometer.
+
+Ours does the same (`src/calibration.rs`), in its own units (the data's, ×
+1000), and answers `SELF_TEST` for every sensor (0 when its chip answers and
+delivers). The calibration applies before everything else, as Android has it
+(uncalibrated sensors keep the factory calibration). The kernel stores what
+`CONFIG` and `CALI_ACTION` carried and sends it again after a hub restart.
+Tried with the same probes: accelerometer `CALI` (-1263, 181, 836) and then
+(-6, 4, 9814); gyroscope `CALI` (61, -124, 71) and then zero; light `CALI` and
+then 500 lux; configs shift the data as MediaTek's do. **tested**
+
 **The sensor lists compared.** Enabling each type from 1 to 79 through
 `/dev/hf_manager` (the kernel refuses types the hub did not list): MediaTek's
 firmware lists 1-5, 8-11, 14-20, 22, 23, 27 and 35; ours lists all of those and
