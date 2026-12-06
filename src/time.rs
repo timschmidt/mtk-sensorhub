@@ -48,7 +48,9 @@ pub fn init() {
     // and instruction counters; it appears to let them count.
     crate::csr_write!(0xbc0, 3);
     clk::CG.modify(|v| v | clk::CG_TIMER_MCLK | clk::CG_TIMER_BCLK);
-    for n in [CLOCK, ALARM] {
+    // All six on the 32 kHz clock, as MediaTek's firmware leaves them: the
+    // unused ones come up selecting 26 MHz (0x10), which may hold that clock.
+    for n in 0..6 {
         stop(n);
         timer::enable(n).modify(|v| (v & !timer::CLK_MASK) | timer::CLK_32K);
     }

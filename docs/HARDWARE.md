@@ -478,6 +478,14 @@ SPI1's and the I3C controllers' clocks then stayed on after their first
 transfer (`+0x30` read `0x0060_401b` idle; now `0x1b`). Fixing this did not
 change the wake fault with bit 7. **tested**
 
+**Timers, and blocks that match.** Of the SCP blocks Linux can read, the
+secure configuration and the interrupt controller match MediaTek's exactly.
+The timers did not: MediaTek's leaves all six on the 32 kHz clock, and our
+unused ones came up selecting 26 MHz (`0x10`). All six are now on 32 kHz. With
+bit 7 the wake fault remains. The other blocks MediaTek's code touches turned
+out to be an address remap for core 1 (`0x700a_50b0`/`b4`/`d0`) and the voice
+wake-up's PMIC set-up (`0x7002_3000`, "vow pmic idle to p1"). **tested**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
