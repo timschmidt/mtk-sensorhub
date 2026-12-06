@@ -32,6 +32,11 @@ pub fn previous() -> [u32; 2] {
     [STAGE.read(), DETAIL.read()]
 }
 
+pub fn clear() {
+    STAGE.write(0);
+    DETAIL.write(0);
+}
+
 /// A trap we cannot handle: record it and stop.
 pub fn fault(mcause: u32, mepc: u32, mtval: u32) -> ! {
     STAGE.write(0xdead_0000 | (mcause & 0xffff));

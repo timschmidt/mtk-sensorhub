@@ -115,7 +115,14 @@ _loader:
     call rust_start
 
 _park:
+    /* Thread 1 waits here for good. It still needs a trap vector of its own,
+     * as MediaTek's loader gives both threads: waking from clock-gated sleep
+     * reaches both, and through the reset value of mtvec (base 0) it entered
+     * at 0x10, inside the region table. */
     csrw mie, zero
+    la t0, _park_vectors
+    ori t0, t0, 1
+    csrw mtvec, t0
 5:
     wfi
     j 5b
@@ -131,6 +138,17 @@ _vectors:
     .option norvc
     .rept 32
     j _trap_entry
+    .endr
+    .option pop
+
+    /* Thread 1's vector table: back to its wait (MediaTek's unused vectors
+     * are a bare mret too). */
+    .balign 4096
+_park_vectors:
+    .option push
+    .option norvc
+    .rept 32
+    mret
     .endr
     .option pop
 

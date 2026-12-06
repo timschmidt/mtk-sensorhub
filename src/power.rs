@@ -54,22 +54,70 @@ const SLEEP_STATUS: crate::regs::Reg = crate::regs::Reg(crate::regs::clk::BASE +
 pub static SLEEP_ACKS: AtomicU32 = AtomicU32::new(0);
 pub static SLEEP_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
 
+/// Whether the last `before_sleep` asked for deep sleep.
+static REQUESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Waits spent awake because the kernel held an awake lock or forbade sleep.
+pub static HELD_AWAKE: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the last `before_sleep` took the core's clock gating off.
+static UNGATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+const MCTREN_CLOCK_GATING: u32 = 1 << 7;
+
 pub fn before_sleep() {
+    REQUESTED.store(false, Ordering::Relaxed);
+    UNGATED.store(false, Ordering::Relaxed);
     if !crate::clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
         return;
     }
+    let gated = crate::clock::CLOCK_GATED.load(Ordering::Relaxed);
+    // While the kernel holds an awake lock it may be reading our registers, and
+    // a block whose clock has stopped stalls its bus: no deep sleep then, nor
+    // while the kernel's sleep control forbids it.
+    let allowed = AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed);
+    let acknowledged = allowed && request_sleep();
+    if !allowed {
+        HELD_AWAKE.fetch_add(1, Ordering::Relaxed);
+    }
+    if !gated {
+        return;
+    }
+    if acknowledged {
+        // With the core's clock gated, ordinary delivery is off while it
+        // waits, as MediaTek's idle path has it (0x9474-0x9480).
+        // SAFETY: the VIC's per-group delivery; restored in `after_sleep`.
+        unsafe { core::arch::asm!("csrw 0x5e0, zero") };
+    } else {
+        // A gated `wfi` without the sleep request faulted on waking (its first
+        // fetch, at the trap vector, read garbage): wait ungated instead.
+        // SAFETY: MCTREN's clock gating; restored in `after_sleep`.
+        unsafe { core::arch::asm!("csrc 0x7c0, {0}", in(reg) MCTREN_CLOCK_GATING) };
+        UNGATED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// MediaTek's sleep request: true once the clock controller acknowledges it.
+fn request_sleep() -> bool {
+    REQUESTED.store(true, Ordering::Relaxed);
     SLEEP_REQUEST.modify(|v| v | 1);
     for _ in 0..50_000 {
         if SLEEP_STATUS.read() & (1 << 30) != 0 {
             SLEEP_ACKS.fetch_add(1, Ordering::Relaxed);
-            return;
+            return true;
         }
     }
     SLEEP_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+    false
 }
 
 pub fn after_sleep() {
-    if crate::clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
+    if UNGATED.load(Ordering::Relaxed) {
+        // SAFETY: as in `before_sleep`.
+        unsafe { core::arch::asm!("csrs 0x7c0, {0}", in(reg) MCTREN_CLOCK_GATING) };
+    } else if crate::clock::CLOCK_GATED.load(Ordering::Relaxed) {
+        // SAFETY: as in `before_sleep`.
+        unsafe { core::arch::asm!("csrw 0x5e0, {0}", in(reg) u32::MAX) };
+    }
+    if REQUESTED.load(Ordering::Relaxed) {
         SLEEP_REQUEST.modify(|v| v & !1);
     }
 }

@@ -51,13 +51,16 @@ unsafe impl critical_section::Impl for CriticalSection {
 
 #[unsafe(no_mangle)]
 extern "C" fn trap_rust(mcause: u32, mepc: u32, mtval: u32, ra: u32) {
-    let _ = ra;
     if mcause & 0x8000_0000 != 0 && mcause & 0x1f == 11 {
         irq::dispatch();
     } else if mcause & 0x8000_0000 != 0 {
         // Other interrupt causes (waking from deep sleep raises one): count them.
         debug::OTHER_INTERRUPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         debug::LAST_OTHER_CAUSE.store(mcause, core::sync::atomic::Ordering::Relaxed);
+    } else if mepc < 0x40 {
+        // A fault in the region table (waking from clock-gated sleep lands at
+        // 0x10): record the return address instead, marked with bit 15.
+        debug::fault(mcause | 0x8000, ra, mtval);
     } else {
         debug::fault(mcause, mepc, mtval);
     }
@@ -70,6 +73,9 @@ static STARTING_MCTREN: core::sync::atomic::AtomicU32 = core::sync::atomic::Atom
 extern "C" fn rust_start() -> ! {
     STARTING_MCTREN.store(csr_read!(0x340), core::sync::atomic::Ordering::Relaxed);
     let previous = debug::previous();
+    // The general registers survive resets and reboots (and the kernel's reset
+    // may restore them): clear the record so a stale one is never reported again.
+    debug::clear();
     let watchdog_found = watchdog::found();
     cache::init();
     debug::stage(1);
@@ -102,7 +108,7 @@ async fn main_task(spawner: Spawner, previous: [u32; 2], watchdog_found: u32) {
         log!(1, 0, "mcycle in 100 us: {}", csr_read!(0xb00).wrapping_sub(c0));
     }
     if previous[0] >> 16 == 0xdead {
-        log!(2, previous[1], "last run faulted {:x} at {:x}", previous[0], previous[1]);
+        log!(2, previous[1], "fault {:x} at {:x}", previous[0], previous[1]);
     }
 
     spawner.spawn(sensors::imu::run().unwrap());
@@ -167,6 +173,8 @@ async fn status() {
             sensors::magnetic::MEASUREMENTS.load(core::sync::atomic::Ordering::Relaxed)
         );
         let (synced, rings, sent, refused) = hub::status();
+        log!(9, 0, "MCTREN {:x} gated {}", csr_read!(0x7c0), u8::from(clock::CLOCK_GATED.load(core::sync::atomic::Ordering::Relaxed)));
+        log!(9, 0, "held awake {} locks {}", power::HELD_AWAKE.load(core::sync::atomic::Ordering::Relaxed), power::AWAKE.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "clock dups {}", clock::DUPLICATES.load(core::sync::atomic::Ordering::Relaxed));
         log!(9, 0, "sleep acks {} timeouts {} status {:x}", power::SLEEP_ACKS.load(core::sync::atomic::Ordering::Relaxed), power::SLEEP_TIMEOUTS.load(core::sync::atomic::Ordering::Relaxed), regs::Reg(regs::clk::BASE + 0x9c).read());
         log!(9, 0, "other irq {} cause {:x}", debug::OTHER_INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed), debug::LAST_OTHER_CAUSE.load(core::sync::atomic::Ordering::Relaxed));

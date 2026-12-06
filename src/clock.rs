@@ -104,6 +104,11 @@ pub fn init() {
     SLEEP_CTRL.modify(|v| (v & !(0x7f << 1)) | (1 << 1));
 }
 
+/// Gate the core's clock in `wfi` (`MCTREN` bit 7), as MediaTek's firmware does.
+const DEEP_SLEEP: bool = false;
+/// Whether the core's clock is gated in `wfi` (set once the oscillator runs).
+pub static CLOCK_GATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// The clock control as MediaTek's firmware leaves it while running on ULPOSC2,
 /// read from the application processor: hardware sleep on `wfi` (+0x20 = 3),
 /// no always-on bits, and registers whose meaning is not known yet.
@@ -115,6 +120,11 @@ fn sleep_like_mediatek() {
     // core in `wfi`, which lets the SCP into deep sleep). For us the first
     // instruction after waking then faults, even with the longest settle
     // times; see docs/HARDWARE.md, "Deep sleep".
+    if DEEP_SLEEP {
+        // SAFETY: MCTREN's clock gating of the core in `wfi`.
+        unsafe { core::arch::asm!("csrs 0x7c0, {0}", in(reg) 1u32 << 7) };
+        CLOCK_GATED.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
     Reg(clk::BASE + 0x34).modify(|v| v & !1);
     Reg(clk::BASE + 0x40).modify(|v| v & !3);
     SLEEP_CTRL.modify(|v| v & !0x101);

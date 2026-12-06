@@ -26,6 +26,8 @@ pub fn init() {
     }
     csr_write!(csr::VIC_MIMASK_G0, 0xffff_ffff);
     csr_write!(csr::VIC_MILSEL_G0, 0xffff_ffff);
+    // Interrupt delivery per group while running; cleared around `wfi` in
+    // clock-gated sleep (power.rs).
     csr_write!(csr::VIC_MIWAKEUP_G0, 0xffff_ffff);
     csr_set!(csr::MCTREN, csr::MCTREN_VIC);
 }

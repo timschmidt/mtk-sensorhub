@@ -20,6 +20,11 @@ const MCTREN_DCACHE: u32 = 1 << 1;
 const MCTREN_BTB: u32 = 1 << 4;
 const MCTREN_RAS: u32 = 1 << 5;
 const MCTREN_MPU: u32 = 1 << 8;
+/// Bits 10 and 12, unnamed: MediaTek's platform start-up sets them with the
+/// branch predictors (`MCTREN` |= `0x1430`, its code at `0x242e6`, called first
+/// thing at `0x22b9e`).
+#[allow(dead_code)]
+const MCTREN_UNKNOWN: u32 = (1 << 10) | (1 << 12);
 
 /// (start, end, attributes)
 const ENTRIES: [(u32, u32, u32); 5] = [
@@ -64,6 +69,7 @@ pub fn init() {
     }
     // SAFETY: the routine only sets MCTREN bits and runs cache operations.
     unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
+    // MCTREN_UNKNOWN is not set: with it, no message from the kernel arrived.
 }
 
 /// The memory map in the MPU; not yet switched on (see `init`).

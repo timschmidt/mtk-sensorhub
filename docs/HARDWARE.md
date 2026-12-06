@@ -385,6 +385,49 @@ arrive, but the mailboxes' and the "awake" one (41) no longer do, though all
 are in the same group, so the hub never hears the kernel and is reset. Their
 meaning is therefore not simply "group mask" and "group wakes". **open**
 
+**Correction (2026-12-06): the fault is at `0x1000`, not `0x10`.** Our log
+lines are cut at 32 characters, and "last run faulted dead0002 at 1000" lost its
+last two digits. Read directly from Linux (`scp-pc-trace`), general register 7
+holds `0x1000`: an illegal instruction at the first entry of our vector table.
+After waking from clock-gated sleep, the core fetched an invalid word there.
+Everything above that reasons from "entering at `0x10`" (a vector base of 0,
+cause 4, a missing NMI or wake vector) is therefore void. The general registers
+also survive reboots, so a record can be read long after it was written; the
+firmware now clears them at every start.
+
+Further findings, same day:
+
+- **`0x5e0` around `wfi`.** With `MCTREN` bit 7 set, a `wfi` with `0x5e0` left
+  at all ones never wakes. Cleared just before `wfi` (after the sleep request
+  is acknowledged) and set back to all ones right after, as MediaTek's idle path
+  does, the hub runs normally with bit 7: `MCTREN` = `0x1f1`, all sensors, no
+  faults or resets for several minutes. Residency on the sleep clock stayed
+  0 %, though, and the phone rebooted once, without a log, during a stress test
+  with this build. `0x5e0` = 0 permanently lets only the timer's interrupts
+  through, so it is the per-group delivery enable, not a wake mask. **tested**
+- **Gated `wfi` without the sleep request.** Skipping the request while the
+  kernel holds an awake lock, with bit 7 still on, faulted at `0x1000` within
+  the first minute; so did switching bit 7 off for those waits only, and one
+  run stopped waking altogether. Why the build that always requested sleep
+  survived is not understood. **open**
+- **`MCTREN` bits 10 and 12.** MediaTek's platform start-up sets `0x1430`
+  (`0x242e6`, called first at `0x22b9e`). With bits 10 and 12 set, no message
+  from the kernel reached us, so we leave them clear. **tested**
+- **Thread 1.** MediaTek's loader gives both hardware threads a trap vector;
+  ours parked thread 1 without one. It now has its own table of `mret`s. This
+  did not change the fault. **tested**
+- **The kernel's awake locks.** The deep-sleep request is now made only while
+  the kernel holds no awake lock and its sleep control allows sleep (`power.rs`).
+  A block whose clock stops stalls the bus, and the application processor reads
+  our registers under those locks. **tested** (no effect without bit 7)
+- **Clock control compared with MediaTek's** (Linux's view of `0x1072_1000`,
+  ours awake, MediaTek's mostly asleep): beyond the clock selects, MediaTek's
+  has `+0x10` = 8, `+0x28` = 4, `+0x64` = 1, `+0x70` = `0x80` and `+0xf8` = 0,
+  where ours reads 0, 1, 0, 0 and 3. Its UARTs' select (`+0x44`) is 0, ours 2.
+  `+0x60` reads `0x40` under MediaTek's firmware, `0x5800_0001` under ours; its
+  sleep code prints it on an assertion (`0x9ab0`), so it is probably a sleep
+  status. These are the next candidates. **open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
