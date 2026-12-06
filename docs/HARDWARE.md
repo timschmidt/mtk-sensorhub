@@ -428,6 +428,26 @@ Further findings, same day:
   sleep code prints it on an assertion (`0x9ab0`), so it is probably a sleep
   status. These are the next candidates. **open**
 
+Ruled out since (2026-12-06):
+
+- **The UARTs' clock.** With MediaTek's select (`+0x44` = 0) and bit 7, the hub
+  still faulted on waking. The record now read "store fault in `trap_rust`":
+  the fetch at `0x1000` failing again and again until the nested traps ran out
+  of stack. The one build that ran for minutes with bit 7 was therefore lucky;
+  the wake fault comes and goes. **tested**
+- **`AUTO_DDREN`** (system configuration `+0x0` bit 9, which ChromiumOS EC
+  sets): already set under both firmwares. **tested**
+- **General register 0.** It reads `0x800` under MediaTek's firmware. Its sleep
+  code (`0x91a4`, `0x957a`, `0x96e4`, `0x9b8c`, `0x9be6`) mirrors a bitmask of
+  its progress into it through the conditional move: a debug trace, not a
+  control. **tested**
+- ChromiumOS EC's drivers for these SCPs (MT8192, MT8195) never put the SCP to
+  sleep, so there is nothing to copy there.
+
+What remains is the fetch failing after a clock-gated wake: instruction memory
+(SRAM or the I-cache) seems to be invalid for a while after the core restarts.
+**open**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,

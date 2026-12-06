@@ -59,6 +59,9 @@ static REQUESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 /// Waits spent awake because the kernel held an awake lock or forbade sleep.
 pub static HELD_AWAKE: AtomicU32 = AtomicU32::new(0);
 
+/// For experiments: make the sleep request even under an awake lock.
+const EXPERIMENT_ALWAYS_REQUEST: bool = false;
+
 /// Whether the last `before_sleep` took the core's clock gating off.
 static UNGATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const MCTREN_CLOCK_GATING: u32 = 1 << 7;
@@ -73,7 +76,8 @@ pub fn before_sleep() {
     // While the kernel holds an awake lock it may be reading our registers, and
     // a block whose clock has stopped stalls its bus: no deep sleep then, nor
     // while the kernel's sleep control forbids it.
-    let allowed = AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed);
+    let allowed = EXPERIMENT_ALWAYS_REQUEST
+        || (AWAKE.load(Ordering::Relaxed) <= 0 && crate::system::SLEEP_ALLOWED.load(Ordering::Relaxed));
     let acknowledged = allowed && request_sleep();
     if !allowed {
         HELD_AWAKE.fetch_add(1, Ordering::Relaxed);
