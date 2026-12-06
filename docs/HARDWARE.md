@@ -532,6 +532,40 @@ the spread of |acceleration| in each batch (under 0.3 m/s²): our motion
 detector, which works from linear acceleration, never settled on a desk.
 **tested**
 
+### The SH5001's other detectors
+
+Configured from the reference driver's registers (`sh5001.rs`,
+`detectors_init`), all latched on INT0, read and cleared through the status
+registers. The enable and status registers share one layout: bit n of
+(byte 1 << 8 | byte 0). Byte 0 holds orientation, flat, single tap, double
+tap, activity, inactivity, high-g and low-g. Byte 1 holds free fall, the two
+data-ready bits, FIFO watermark, significant motion and the tap engine
+(bit 13), which taps need as well.
+
+- **Flat** (MediaTek's type 60, on change): tested by hand. The detector repeats
+  about twice a second while the phone lies flat and says nothing when that
+  ends. So after reporting flat the hub masks it and checks every 2 s whether
+  the phone is still within about 45° of flat; once it isn't, the hub reports 0
+  and arms the detector again. **tested**
+- **Free fall** (MediaTek's type 59): the chip's own detector (threshold 75 at
+  4 mg, time 50) never fired in short drops onto a cushion. The hub therefore
+  detects it from the samples (|a| under 0.3 g for 80 ms), with the hardware
+  interrupt kept as an extra trigger. A fall changes the acceleration by 1 g,
+  so the activity interrupt wakes a watching hub at its start and the FIFO
+  holds the rest. Two or three drops gave five events, the bounces included.
+  **tested**
+- **Taps**: at 125 Hz behind the 50 Hz filter, finger taps hardly register
+  (one single tap in about eight, at thresholds of 1.5, 0.6 and 0.3 g). Double
+  tap (`GLANCE_GESTURE`) is therefore not offered. A higher output rate while
+  it is enabled may change this. **open**
+- Orientation, high-g, low-g, inactivity and significant motion are
+  configurable the same way and not yet used. **open**
+
+Sensors can be tried without an Android HAL through `/dev/hf_manager`:
+writing a 52-byte `struct hf_manager_cmd` (type, action 1 = enable, length
+16, then the period and latency in ns as 64-bit integers) enables a sensor,
+and its events can be read from the same file in 76-byte records.
+
 ### Wake-ups
 
 Counted by the executor and by interrupt (logged every 20 s). With Linux's

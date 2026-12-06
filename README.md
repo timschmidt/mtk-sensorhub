@@ -35,15 +35,15 @@ kernel works with it:
 - batching: data waits in the ring up to the latency the kernel allows;
 - the SCP's external interrupt controller, and the SH5001's activity
   interrupt on it: with only event sensors on and the phone still, the hub
-  stops reading the IMU until the IMU itself reports motion;
+  stops reading the IMU until the IMU itself reports motion; the SH5001's flat
+  detector (MediaTek's "flat" sensor) and free fall (MediaTek's "freefall");
 - the instruction cache, branch prediction and MPU as MediaTek's firmware sets
   them, and its sleep handshake around every `wfi`;
 - a log, through a kernel message that the kernel prints.
 
 Not yet: deep sleep (the hub waits in `wfi` but never reaches the sleep clock,
 where MediaTek's firmware spends 99 % of its idle time; see docs/HARDWARE.md,
-"Deep sleep"); the SH5001's other detectors (tap, free fall, flat,
-orientation); voice wake-up and the other
+"Deep sleep"); taps at the IMU's rate; voice wake-up and the other
 services MediaTek's firmware provides.
 
 What we know about the hardware, and how we know it, is in

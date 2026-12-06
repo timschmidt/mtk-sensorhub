@@ -4,7 +4,6 @@
 
 use core::sync::atomic::Ordering;
 
-use embassy_futures::select::select;
 use embassy_time::{Duration, Timer};
 
 use super::sh5001::{self, Sh5001};
@@ -28,7 +27,8 @@ const CONTINUOUS: [u8; 10] = [
 /// How old a magnetometer reading may be and still steer the heading.
 const FIELD_MAX_AGE_NS: u64 = 250_000_000;
 /// Sensors that report events; they need the IMU at 50 Hz.
-const EVENTS: [u8; 7] = [
+const EVENTS: [u8; 8] = [
+    sensor::FREEFALL,
     sensor::WAKE_GESTURE,
     sensor::SIGNIFICANT_MOTION,
     sensor::STEP_DETECTOR,
@@ -40,8 +40,6 @@ const EVENTS: [u8; 7] = [
 /// The SH5001's INT0 reaches the SCP as external interrupt 2 (MediaTek's
 /// "eint_num" for it, and tested).
 const IMU_EINT: usize = 2;
-/// The activity threshold, in counts of 1.95 mg: about 80 mg.
-const WATCH_THRESHOLD: u16 = 40;
 /// The largest spread of |acceleration| in a batch that still counts as
 /// lying still, in m/s² (about 30 mg).
 const STILL_SPREAD: f32 = 0.3;
@@ -55,6 +53,9 @@ pub static WOKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32:
 /// Why the hub last did not watch, for the log: bit 0 FIFO on, 1 only events,
 /// 2 still, 3 still long enough, 4 past the hold.
 pub static WATCH_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Sensors served by the SH5001's own detectors.
+const DETECTORS: [u8; 2] = [sensor::GLANCE_GESTURE, sensor::FLAT];
 
 /// Whether only event sensors are on: they report nothing while the phone is
 /// still, so the hub may stop reading the IMU and let its activity detector
@@ -120,6 +121,117 @@ async fn send(t: u8, now: u64, values: [i32; 6]) {
     hub::send_data(t, action::DATA, now, values).await;
 }
 
+/// The detectors the enabled sensors want from the SH5001.
+fn detectors_wanted() -> u16 {
+    let mut mask = 0;
+    if on(sensor::GLANCE_GESTURE) {
+        mask |= sh5001::int::DOUBLE_TAP | sh5001::int::TAP;
+    }
+    if on(sensor::FREEFALL) {
+        mask |= sh5001::int::FREE_FALL;
+    }
+    // While flat it repeats about twice a second: off until the phone is
+    // found not flat (`check_flat`).
+    if on(sensor::FLAT) && !FLAT_STATE.load(Ordering::Relaxed) {
+        mask |= sh5001::int::FLAT;
+    }
+    mask
+}
+
+enum Woke {
+    Timer,
+    Changed,
+    Interrupt,
+}
+
+/// Wait for the next read (`interval`, if any), a change of the enabled
+/// sensors, or (`interrupt`) the SH5001's interrupt.
+async fn wait(interval: Option<u64>, interrupt: bool) -> Woke {
+    use embassy_futures::select::{Either3, select3};
+    let timer = async {
+        match interval {
+            Some(ns) => Timer::after(Duration::from_nanos(ns)).await,
+            None => core::future::pending().await,
+        }
+    };
+    let eint = async {
+        if interrupt {
+            crate::eint::wait(IMU_EINT).await
+        } else {
+            core::future::pending().await
+        }
+    };
+    match select3(timer, hub::CHANGED[hub::group::IMU].wait(), eint).await {
+        Either3::First(_) => Woke::Timer,
+        Either3::Second(_) => Woke::Changed,
+        Either3::Third(_) => Woke::Interrupt,
+    }
+}
+
+/// Detector events reported, for the log.
+pub static DETECTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Every detector status bit seen, for the log.
+pub static FIRED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// A fall reported and not yet over (|a| back above `LANDED`).
+static FALLING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Free fall in software: |a| under 0.3 g for 80 ms; over once above 0.7 g.
+const FALL_BELOW: f32 = 0.3 * 9.806_65;
+const FALL_NS: u64 = 80_000_000;
+const LANDED: f32 = 0.7 * 9.806_65;
+
+/// Whether the phone was last reported flat, and when the flat detector last
+/// fired: it repeats while the phone lies flat, and says nothing when it stops.
+static FLAT_STATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// In milliseconds (wrapping): no 64-bit atomics on this core.
+static FLAT_AT_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const FLAT_QUIET_MS: u32 = 2_000;
+const FLAT_CHECK_NS: u64 = 2_000_000_000;
+
+async fn report_flat(flat: bool, now: u64) {
+    if FLAT_STATE.swap(flat, Ordering::Relaxed) != flat {
+        DETECTED.fetch_add(1, Ordering::Relaxed);
+        send(sensor::FLAT, now, [i32::from(flat), 0, 0, 0, 0, 0]).await;
+    }
+}
+
+/// While the phone was flat: once the detector has been quiet a while, check
+/// whether it still is.
+async fn check_flat(imu: &mut Sh5001) {
+    let now = hub::now_ns();
+    let now_ms = (now / 1_000_000) as u32;
+    if on(sensor::FLAT)
+        && FLAT_STATE.load(Ordering::Relaxed)
+        && now_ms.wrapping_sub(FLAT_AT_MS.load(Ordering::Relaxed)) > FLAT_QUIET_MS
+    {
+        // Hysteresis against the chip's own (unknown, wider) flat angle: no
+        // longer flat once tilted past about 45°.
+        let flat = imu.sample().is_ok_and(|v| i32::from(v.acc[2]).abs() > sh5001::ACC_COUNTS_PER_G * 70 / 100);
+        FLAT_AT_MS.store(now_ms, Ordering::Relaxed);
+        report_flat(flat, now).await;
+    }
+}
+
+/// Report what the SH5001's detectors saw; returns the interrupts that fired.
+async fn serve_detectors(imu: &mut Sh5001) -> u16 {
+    let fired = imu.take_interrupts().unwrap_or(0);
+    FIRED.fetch_or(u32::from(fired), Ordering::Relaxed);
+    crate::eint::rearm(IMU_EINT);
+    let now = hub::now_ns();
+    if fired & sh5001::int::DOUBLE_TAP != 0 && on(sensor::GLANCE_GESTURE) {
+        DETECTED.fetch_add(1, Ordering::Relaxed);
+        send(sensor::GLANCE_GESTURE, now, [1, 0, 0, 0, 0, 0]).await;
+    }
+    if fired & sh5001::int::FREE_FALL != 0 && on(sensor::FREEFALL) && !FALLING.swap(true, Ordering::Relaxed) {
+        DETECTED.fetch_add(1, Ordering::Relaxed);
+        send(sensor::FREEFALL, now, [1, 0, 0, 0, 0, 0]).await;
+    }
+    if fired & sh5001::int::FLAT != 0 && on(sensor::FLAT) {
+        FLAT_AT_MS.store((now / 1_000_000) as u32, Ordering::Relaxed);
+        report_flat(true, now).await;
+    }
+    fired
+}
+
 #[embassy_executor::task]
 pub async fn run() {
     while !clock::PERIPHERALS_ON_OSCILLATOR.load(Ordering::Relaxed) {
@@ -141,9 +253,11 @@ pub async fn run() {
             }
         }
     }
-    if imu.configure().is_err() {
+    if imu.configure().is_err() || imu.detectors_init().is_err() {
         log!(30, 1, "sh5001 configure failed");
     }
+    // The detectors armed, and whether EINT 2 is taken.
+    let mut armed = 0u16;
     let (mut attitude, mut bias, mut steps, mut motion) = (Attitude::new(), Bias::new(), Steps::new(), Motion::new());
     // With the magnetic field: the rotation vector and orientation.
     let mut compass = Attitude::new();
@@ -164,23 +278,38 @@ pub async fn run() {
     // Since when the acceleration's magnitude has stayed within STILL_SPREAD
     // across whole batches: a stillness test that needs no attitude.
     let mut still_since: Option<u64> = None;
+    // Since when |a| has been under FALL_BELOW.
+    let mut fall_since: Option<u64> = None;
     let mut last_frame_t = 0u64;
     let mut pace = Pace { last: [0; sensor::COUNT], half_frame_ns: (NOMINAL_FRAME_NS / 2.0) as u64 };
     loop {
-        for t in CONTINUOUS.iter().chain(EVENTS.iter()) {
+        for t in CONTINUOUS.iter().chain(EVENTS.iter()).chain(DETECTORS.iter()) {
             if hub::take_flush(*t) {
                 hub::send_data(*t, action::FLUSH, hub::now_ns(), [0; 6]).await;
             }
         }
+        let wanted = detectors_wanted();
+        if wanted != armed && imu.set_interrupts(wanted).is_ok() {
+            if wanted != 0 && armed == 0 {
+                crate::eint::enable(IMU_EINT, true);
+            } else if wanted == 0 {
+                crate::eint::disable(IMU_EINT);
+            }
+            armed = wanted;
+        }
         let Some(interval) = batch_interval() else {
-            // Nothing wants the IMU: stop recording, forget the attitude.
+            // Nothing wants the IMU's data: stop recording, forget the attitude.
             if fifo_on {
                 let _ = imu.fifo_stop();
                 fifo_on = false;
             }
             last_sample = None;
             pace.last = [0; sensor::COUNT];
-            hub::CHANGED[hub::group::IMU].wait().await;
+            let flat_check = (on(sensor::FLAT) && FLAT_STATE.load(Ordering::Relaxed)).then_some(FLAT_CHECK_NS);
+            if let Woke::Interrupt = wait(flat_check, armed != 0).await {
+                serve_detectors(&mut imu).await;
+            }
+            check_flat(&mut imu).await;
             continue;
         };
         let now = hub::now_ns();
@@ -196,18 +325,31 @@ pub async fn run() {
             && only_events()
             && still_since.is_some_and(|t| now > t + STILL_BEFORE_WATCH_NS)
             && now > watch_after
-            && imu.watch_motion(WATCH_THRESHOLD).is_ok()
+            && imu.set_interrupts(armed | sh5001::int::ACTIVITY).is_ok()
         {
             WATCHES.fetch_add(1, Ordering::Relaxed);
-            crate::eint::enable(IMU_EINT, true);
-            let woke = matches!(
-                select(crate::eint::wait(IMU_EINT), hub::CHANGED[hub::group::IMU].wait()).await,
-                embassy_futures::select::Either::First(_)
-            );
-            crate::eint::disable(IMU_EINT);
-            let _ = imu.unwatch_motion();
-            if woke {
-                WOKEN.fetch_add(1, Ordering::Relaxed);
+            if armed == 0 {
+                crate::eint::enable(IMU_EINT, true);
+            }
+            loop {
+                let flat_check = (on(sensor::FLAT) && FLAT_STATE.load(Ordering::Relaxed)).then_some(FLAT_CHECK_NS);
+                match wait(flat_check, true).await {
+                    Woke::Timer => {
+                        check_flat(&mut imu).await;
+                        continue;
+                    }
+                    Woke::Interrupt => {
+                        if serve_detectors(&mut imu).await & sh5001::int::ACTIVITY != 0 {
+                            WOKEN.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            let _ = imu.set_interrupts(armed);
+            if armed == 0 {
+                crate::eint::disable(IMU_EINT);
             }
             watch_after = hub::now_ns() + WATCH_HOLD_NS;
             // The FIFO has overflowed: its frames are the last 0.77 s.
@@ -223,7 +365,10 @@ pub async fn run() {
             fifo_on = true;
             last_read = None;
         }
-        select(Timer::after(Duration::from_nanos(interval)), hub::CHANGED[hub::group::IMU].wait()).await;
+        if let Woke::Interrupt = wait(Some(interval), armed != 0).await {
+            serve_detectors(&mut imu).await;
+        }
+        check_flat(&mut imu).await;
         // Everything the IMU recorded since the last read, oldest first.
         let n = match imu.fifo_read(&mut frames) {
             Ok(n) => n,
@@ -278,7 +423,20 @@ pub async fn run() {
 
             let acc = sample.acc.map(|c| sh5001::acc_milli_si(c) as f32 / 1000.0);
             let raw_gyro = sample.gyro.map(|c| sh5001::gyro_milli_si(c) as f32 / 1000.0);
-            let acc_deviation = libm::fabsf(libm::sqrtf(acc.iter().map(|c| c * c).sum()) - 9.806_65);
+            let acc_norm = libm::sqrtf(acc.iter().map(|c| c * c).sum());
+            let acc_deviation = libm::fabsf(acc_norm - 9.806_65);
+            if acc_norm < FALL_BELOW {
+                let since = *fall_since.get_or_insert(now);
+                if now > since + FALL_NS && on(sensor::FREEFALL) && !FALLING.swap(true, Ordering::Relaxed) {
+                    DETECTED.fetch_add(1, Ordering::Relaxed);
+                    send(sensor::FREEFALL, now, [1, 0, 0, 0, 0, 0]).await;
+                }
+            } else {
+                fall_since = None;
+                if acc_norm > LANDED {
+                    FALLING.store(false, Ordering::Relaxed);
+                }
+            }
             bias.update(raw_gyro, acc_deviation);
             let gyro = bias.correct(raw_gyro);
             if restarted {

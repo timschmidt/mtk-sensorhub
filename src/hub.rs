@@ -51,10 +51,17 @@ pub mod sensor {
     pub const STEP_COUNTER: u8 = 19;
     pub const GEOMAGNETIC_ROTATION_VECTOR: u8 = 20;
     pub const WAKE_GESTURE: u8 = 23;
+    /// Reported for a double tap, detected by the SH5001 itself; not listed,
+    /// since taps are not detected reliably at the IMU's 125 Hz (see
+    /// docs/HARDWARE.md).
+    pub const GLANCE_GESTURE: u8 = 24;
     pub const DEVICE_ORIENTATION: u8 = 27;
     pub const STATIONARY_DETECT: u8 = 29;
     pub const MOTION_DETECT: u8 = 30;
     pub const ACCELEROMETER_UNCALIBRATED: u8 = 35;
+    /// MediaTek's own types, detected by the SH5001 itself.
+    pub const FREEFALL: u8 = 59;
+    pub const FLAT: u8 = 60;
     /// Types we keep state for.
     pub const COUNT: usize = 64;
 }
@@ -205,7 +212,7 @@ pub mod gesture {
     pub const DOUBLE_CHOP: i32 = 1;
 }
 
-const SENSORS: [Info; 21] = [
+const SENSORS: [Info; 23] = [
     Info { sensor_type: sensor::ACCELEROMETER, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::GYROSCOPE, gain: GAIN, name: b"sh5001", vendor: b"senodia" },
     Info { sensor_type: sensor::LIGHT, gain: GAIN, name: b"stk3a5x", vendor: b"sensortek" },
@@ -227,6 +234,8 @@ const SENSORS: [Info; 21] = [
     virt(sensor::STATIONARY_DETECT, 1),
     virt(sensor::MOTION_DETECT, 1),
     virt(sensor::WAKE_GESTURE, 1),
+    Info { sensor_type: sensor::FREEFALL, gain: 1, name: b"sh5001", vendor: b"senodia" },
+    Info { sensor_type: sensor::FLAT, gain: 1, name: b"sh5001", vendor: b"senodia" },
 ];
 
 pub fn now_ns() -> u64 {

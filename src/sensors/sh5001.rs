@@ -32,6 +32,17 @@ mod reg {
     pub const ACT_THRESHOLD_H: u8 = 0x55;
     pub const ACT_TIME: u8 = 0x56;
     pub const INT_PIN_MAP0: u8 = 0x66;
+    pub const INT_PIN_MAP1: u8 = 0x67;
+    pub const ORIENT_CONF1: u8 = 0x45;
+    pub const FLAT_CONF: u8 = 0x4c;
+    pub const TAP_CONF: u8 = 0x4e;
+    pub const TAP_THRESHOLD_L: u8 = 0x4f;
+    pub const TAP_THRESHOLD_H: u8 = 0x50;
+    pub const TAP_DURATION: u8 = 0x51;
+    pub const TAP_LATENCY: u8 = 0x52;
+    pub const DOUBLE_TAP_WINDOW: u8 = 0x53;
+    pub const FREE_FALL_THRESHOLD: u8 = 0x64;
+    pub const FREE_FALL_TIME: u8 = 0x65;
 }
 
 /// Bytes per FIFO frame: accelerometer then gyroscope, x, y, z, 16 bits each.
@@ -43,6 +54,33 @@ pub const FIFO_FRAMES: usize = 1024 / FRAME_BYTES;
 pub const ACC_COUNTS_PER_G: i32 = 2048;
 /// Gyroscope ±2000 °/s: 16.384 counts per °/s.
 pub const GYRO_COUNTS_PER_DPS_X1000: i32 = 16_384;
+
+/// The detectors' interrupts: bit n of (byte 1 << 8 | byte 0), the same in
+/// the enable registers (0x40, 0x41) and the status registers (0x16, 0x17).
+pub mod int {
+    pub const ORIENTATION: u16 = 1 << 0;
+    pub const FLAT: u16 = 1 << 1;
+    pub const SINGLE_TAP: u16 = 1 << 2;
+    pub const DOUBLE_TAP: u16 = 1 << 3;
+    pub const ACTIVITY: u16 = 1 << 4;
+    pub const FREE_FALL: u16 = 1 << 8;
+    /// The tap engine itself: single and double taps need it too.
+    pub const TAP: u16 = 1 << 13;
+}
+
+/// Activity: a change of 40 counts (1.95 mg each at ±16 g), about 80 mg.
+const ACTIVITY_THRESHOLD: u16 = 40;
+/// Taps: a spike over about 0.3 g lasting at most 100 ms, quiet for 20 ms after;
+/// a second within 500 ms makes a double tap. Tried by hand: at 125 Hz finger
+/// taps are hardly ever seen (one single tap in eight), so the hub does not
+/// offer double tap.
+const TAP_THRESHOLD: u16 = 150;
+const TAP_DURATION_MS: u8 = 100;
+const TAP_QUIET_MS: u8 = 20;
+const DOUBLE_TAP_WINDOW_MS: u16 = 500;
+/// Free fall: under 0.3 g (4 mg units) for 50 ms.
+const FREE_FALL_THRESHOLD: u8 = 75;
+const FREE_FALL_MS: u8 = 50;
 
 pub struct Sh5001 {
     spi: Spi,
@@ -80,44 +118,55 @@ impl Sh5001 {
         self.write(reg, (v[0] & keep) | set)
     }
 
-    /// Raise INT0 (the SCP's EINT 2) when the accelerometer sees activity:
-    /// any axis changing by more than `threshold` counts (1.95 mg each at
-    /// ±16 g) for two samples. Latched until `motion_seen` reads the status.
-    /// Registers from Senodia's reference driver (`SH5001_Init_Activity_Int`).
-    pub fn watch_motion(&mut self, threshold: u16) -> Result<(), spi::Error> {
+    /// Set up the chip's motion detectors (Senodia's reference driver's
+    /// registers), all reporting on INT0 (the SCP's EINT 2), latched until the
+    /// status is read; none enabled yet (`set_interrupts`).
+    pub fn detectors_init(&mut self) -> Result<(), spi::Error> {
         const INT0_OUTPUT: u8 = 0x01;
         const INT1_OUTPUT: u8 = 0x04;
-        const ACT_XYZ: u8 = 0x70;
-        const INT_ACT: u8 = 0x10; // in INT_ENABLE0 and INT_PIN_MAP0
+        self.write(reg::INT_ENABLE0, 0)?;
+        self.write(reg::INT_ENABLE1, 0)?;
         // Level high, latched, cleared by reading the status; both pins driven.
         self.write(reg::INT_CONF, INT0_OUTPUT | INT1_OUTPUT)?;
-        self.write(reg::ACT_INACT_CONF, ACT_XYZ)?;
-        self.write(reg::ACT_THRESHOLD_L, threshold as u8)?;
-        self.write(reg::ACT_THRESHOLD_H, (threshold >> 8) as u8)?;
+        self.write(reg::INT_PIN_MAP0, 0)?;
+        self.write(reg::INT_PIN_MAP1, 0)?;
+        // Activity: any axis, `ACTIVITY_THRESHOLD`, two samples.
+        self.write(reg::ACT_INACT_CONF, 0x70)?;
+        self.write(reg::ACT_THRESHOLD_L, ACTIVITY_THRESHOLD as u8)?;
+        self.write(reg::ACT_THRESHOLD_H, (ACTIVITY_THRESHOLD >> 8) as u8)?;
         self.write(reg::ACT_TIME, 2)?;
-        self.modify(reg::INT_PIN_MAP0, !INT_ACT, 0)?;
-        self.write(reg::INT_ENABLE1, 0)?;
-        self.write(reg::INT_ENABLE0, INT_ACT)?;
+        // Taps on any axis (bits 3-1 of 0x4e; bits 7 and 0 belong to activity).
+        self.modify(reg::TAP_CONF, 0x81, 0x0e)?;
+        self.write(reg::TAP_THRESHOLD_L, TAP_THRESHOLD as u8)?;
+        self.modify(reg::TAP_THRESHOLD_H, 0xe0, ((TAP_THRESHOLD >> 8) as u8) & 0x1f)?;
+        self.write(reg::TAP_DURATION, TAP_DURATION_MS)?;
+        self.write(reg::TAP_LATENCY, TAP_QUIET_MS)?;
+        self.write(reg::DOUBLE_TAP_WINDOW, (DOUBLE_TAP_WINDOW_MS / 2) as u8)?;
+        // Free fall: |a| under the threshold (4 mg units at ±16 g) this long.
+        self.write(reg::FREE_FALL_THRESHOLD, FREE_FALL_THRESHOLD)?;
+        self.write(reg::FREE_FALL_TIME, FREE_FALL_MS)?;
+        // Flat: held 400 ms, within the reference driver's angle setting 8.
+        self.modify(reg::ORIENT_CONF1, 0xf3, 0x04)?;
+        self.write(reg::FLAT_CONF, 0x40 | 8)?;
         // As the reference driver does for activity: bit 7 of ACC_CONF2 and of
         // an undocumented register cleared.
         self.modify(reg::ACC_CONF2, 0x7f, 0)?;
         self.modify(0xbd, 0x7f, 0)?;
-        self.motion_seen().map(|_| ())
+        self.take_interrupts().map(|_| ())
     }
 
-    /// Stop watching for activity.
-    pub fn unwatch_motion(&mut self) -> Result<(), spi::Error> {
-        self.write(reg::INT_ENABLE0, 0)?;
-        self.write(reg::INT_ENABLE1, 0)?;
-        self.motion_seen().map(|_| ())
+    /// Enable exactly the detectors in `mask` (`int::*`).
+    pub fn set_interrupts(&mut self, mask: u16) -> Result<(), spi::Error> {
+        self.write(reg::INT_ENABLE0, mask as u8)?;
+        self.write(reg::INT_ENABLE1, (mask >> 8) as u8)
     }
 
-    /// Whether activity was seen since the last call (and clear the latch).
-    pub fn motion_seen(&mut self) -> Result<bool, spi::Error> {
-        let mut status = [0u8; 3];
+    /// The detectors that fired since the last call (`int::*`); reading
+    /// releases the latch.
+    pub fn take_interrupts(&mut self) -> Result<u16, spi::Error> {
+        let mut status = [0u8; 2];
         self.read(reg::INT_STA0, &mut status)?;
-        // Activity is bit 12 of (status1 << 8 | status0).
-        Ok(status[1] & 0x10 != 0)
+        Ok(u16::from(status[1]) << 8 | u16::from(status[0]))
     }
 
     pub fn id(&mut self) -> Result<u8, spi::Error> {
