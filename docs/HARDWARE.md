@@ -486,6 +486,31 @@ bit 7 the wake fault remains. The other blocks MediaTek's code touches turned
 out to be an address remap for core 1 (`0x700a_50b0`/`b4`/`d0`) and the voice
 wake-up's PMIC set-up (`0x7002_3000`, "vow pmic idle to p1"). **tested**
 
+**MediaTek's own state, read from its running firmware.** A patched copy of
+MediaTek's image (`tools/stock-csr-probe.py`) copies two CSRs into general
+registers 6 and 7 right after its idle `wfi`, where Linux can read them. Its
+code goes over the exception-dump function (`0x21c2c`), which runs only after
+a crash: the zeros at `0x340`-`0x1000` and `0x4d6b9`-`0x4e000` are not usable
+for code at run time, and executing there crashed it. Values (14 sensors, no
+resets, the core idling just after `wfi`):
+
+| CSR | MediaTek's firmware | ours |
+|---|---|---|
+| `MCTREN` (`0x7c0`) | `0x15ff`: caches, ITCM, DTCM, BTB, RAS, VIC, clock gating, MPU, bits 10 and 12 | was `0x1f1` |
+| `0xbd0` | `0x11` | same |
+| `0x7c2`, `0x7c5` | 0, 0 | |
+| `mtvec` | `0x1001` | same |
+| `mstatus` | `0x0501_4088`: bits 26 and 24 set (the loader sets 25 and 23; tasks start with `0x0500_5880`) | did not set them |
+| `mie` | `0xff03_0888`: also causes 16, 17, 24-31 | |
+| `0x7e0` | 3 | |
+| `0x9c0` | `0x7fdf` (MPU regions enabled) | |
+| `0xbc0` | 3 | same |
+
+We now turn on ITCM and DTCM and set `mstatus` bits 23-26, which run stably.
+With clock gating, the wake fault at `0x1000` remains with these, and with
+bits 10 and 12 as well. The D-cache, the MPU layout and the extra `mie` bits
+are what remain different. **tested**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,

@@ -20,6 +20,10 @@ const MCTREN_DCACHE: u32 = 1 << 1;
 const MCTREN_BTB: u32 = 1 << 4;
 const MCTREN_RAS: u32 = 1 << 5;
 const MCTREN_MPU: u32 = 1 << 8;
+/// The tightly coupled memory ports, on in MediaTek's firmware (its MCTREN
+/// reads 0x15ff after waking, read from the running firmware).
+const MCTREN_ITCM: u32 = 1 << 2;
+const MCTREN_DTCM: u32 = 1 << 3;
 /// Bits 10 and 12, unnamed: MediaTek's platform start-up sets them with the
 /// branch predictors (`MCTREN` |= `0x1430`, its code at `0x242e6`, called first
 /// thing at `0x22b9e`).
@@ -48,6 +52,8 @@ pub const FLUSH_DCACHE: u32 = 0x1c;
 pub const BARRIER_ICACHE: u32 = 0x00;
 pub const BARRIER_DCACHE: u32 = 0x10;
 
+/// Experiment: MCTREN bits 10 and 12 as MediaTek's firmware has them.
+const UNKNOWN_BITS: bool = false;
 /// Experiment: run without the I-cache (deep-sleep wake faults).
 const ICACHE: bool = true;
 
@@ -73,6 +79,10 @@ pub fn init() {
     // SAFETY: the routine only sets MCTREN bits and runs cache operations.
     if ICACHE {
         unsafe { _icache_on(MCTREN_ICACHE | MCTREN_BTB | MCTREN_RAS) };
+    }
+    csr_set!(csr::MCTREN, MCTREN_ITCM | MCTREN_DTCM);
+    if UNKNOWN_BITS {
+        csr_set!(csr::MCTREN, MCTREN_UNKNOWN);
     }
     // MCTREN_UNKNOWN is not set: with it, no message from the kernel arrived.
 }
