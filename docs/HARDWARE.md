@@ -342,6 +342,15 @@ dead ends included. What made it work:
    at most 100 ms, since the kernel stops waiting for it after that.
    **tested**
 
+**The double chop after lying still.** Woken by the activity interrupt, the
+hub used to treat its first frame as a fresh start: it realigned the attitude
+and waited a second before counting gestures and steps, which threw away the
+very chop that woke it (the owner needed three tries with the screen off). Now
+the frames after a watch continue from before it: the phone lay still
+meanwhile, and the FIFO holds the motion. The chop detector was also loosened
+on the owner's advice: peaks from 8 m/s² (was 10), 100 ms to 1.2 s apart (was
+150 ms to 1 s). Tried by hand: "works well enough". **tested**
+
 **Suspend.** Around system suspend the kernel masks notifications
 (`SENS_COMM_CTRL_MASK_NOTIFY_CMD`, 8, on `PM_SUSPEND_PREPARE`) and unmasks them
 afterwards (9, on `PM_POST_SUSPEND`). While masked, the hub keeps writing data

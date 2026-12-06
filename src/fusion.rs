@@ -324,10 +324,10 @@ pub struct Chop {
 }
 
 impl Chop {
-    const PEAK: f32 = 10.0;
-    const RELEASE: f32 = 5.0;
-    const MIN_GAP_NS: u64 = 150_000_000;
-    const MAX_GAP_NS: u64 = 1_000_000_000;
+    const PEAK: f32 = 8.0;
+    const RELEASE: f32 = 4.0;
+    const MIN_GAP_NS: u64 = 100_000_000;
+    const MAX_GAP_NS: u64 = 1_200_000_000;
     const REFRACTORY_NS: u64 = 1_500_000_000;
 
     pub const fn new() -> Self {

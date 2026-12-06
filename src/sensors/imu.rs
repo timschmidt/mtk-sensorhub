@@ -301,6 +301,8 @@ pub async fn run() {
     // Since when the acceleration's magnitude has stayed within STILL_SPREAD
     // across whole batches: a stillness test that needs no attitude.
     let mut still_since: Option<u64> = None;
+    // The next frame continues from before a watch (see `restarted`).
+    let mut bridge = false;
     // Since when |a| has been under FALL_BELOW.
     let mut fall_since: Option<u64> = None;
     let mut last_frame_t = 0u64;
@@ -381,6 +383,7 @@ pub async fn run() {
             watch_after = hub::now_ns() + WATCH_HOLD_NS;
             // The FIFO has overflowed: its frames are the last 0.77 s.
             last_read = None;
+            bridge = last_sample.is_some();
             still_since = None;
             continue;
         }
@@ -444,8 +447,17 @@ pub async fn run() {
             let now = (read_at - ((n - 1 - i) as f32 * frame_ns) as u64).max(last_frame_t + 1);
             last_frame_t = now;
             // After a pause the attitude is stale: start again from gravity.
-            let restarted = last_sample.is_none_or(|t| now - t > 500_000_000);
-            let dt = last_sample.map_or(frame_ns * 1e-9, |t| ((now - t) as f32 * 1e-9).min(0.5));
+            // Not after watching, though: the phone lay still meanwhile (or the
+            // activity detector would have woken us), so the attitude holds,
+            // and the motion that woke us is in these very frames: a warm-up
+            // would throw away the chop or step that woke the hub.
+            let restarted = !bridge && last_sample.is_none_or(|t| now - t > 500_000_000);
+            let dt = if bridge {
+                frame_ns * 1e-9
+            } else {
+                last_sample.map_or(frame_ns * 1e-9, |t| ((now - t) as f32 * 1e-9).min(0.5))
+            };
+            bridge = false;
             last_sample = Some(now);
 
             let acc = sample.acc.map(|c| sh5001::acc_milli_si(c) as f32 / 1000.0);
