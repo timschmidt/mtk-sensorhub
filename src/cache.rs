@@ -51,8 +51,10 @@ pub const FLUSH_DCACHE: u32 = 0x1c;
 pub const BARRIER_ICACHE: u32 = 0x00;
 pub const BARRIER_DCACHE: u32 = 0x10;
 
-/// Experiment: the TCM ports on.
-const TCM: bool = false;
+/// The TCM ports on, as MediaTek's firmware has them. They were off for a
+/// while, blamed for reads of zeros that were the IMU's register page (see
+/// docs/HARDWARE.md, "Why the TCM ports were off").
+const TCM: bool = true;
 /// Experiment: the D-cache on, as MediaTek's firmware has it.
 const DCACHE: bool = false;
 /// Experiment: MCTREN bits 10 and 12 as MediaTek's firmware has them.

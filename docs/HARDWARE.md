@@ -501,7 +501,7 @@ Once, during these tests, the kernel's clock filter jumped by +337 s and back
 3.6 s later: one notification with a wildly wrong time, cause unknown.
 **open** **tested**
 
-**Why the TCM ports are off.** With `MCTREN` bits 2 and 3 (ITCM, DTCM) on, as
+**Why the TCM ports were off.** With `MCTREN` bits 2 and 3 (ITCM, DTCM) on, as
 MediaTek's firmware has them, adding a single `bool` to the SH5001 driver's
 struct made the IMU's SPI reads return zeros (chip ID 0, forty tries), while
 the same code with the flag in a static worked, and so did everything with
@@ -515,8 +515,10 @@ either SPI controller, in either clock mode, at any speed) came back with
 the ports off, after MediaTek's firmware had run, and it was the SH5001's
 register page (see "Buses and sensors"): the chip stays powered, so a page
 left selected survives every reset of ours. The TCM experiments ran between
-runs of MediaTek's firmware too. The ports stay off until tried again with
-the page reset in place. **open**
+runs of MediaTek's firmware too. Tried again with the page reset in place, the ports on (`MCTREN`
+`0x1fd`, as MediaTek's firmware has them): the IMU, a 20-round stress test
+and the power table were as with them off. They are on again; the "layout"
+corruption was the page. **tested**
 
 
 Data notifications now also carry the ring's latest write position, read
