@@ -471,6 +471,13 @@ MediaTek's firmware slept. The firmware now follows the protocol when
 `clock::DEEP_SLEEP` is on. Tried with bit 7: the same fault at `0x1000`, three
 resets in a minute, still 0 % on the sleep clock. **open**
 
+**Clock gates.** Writing clock control `+0x30` only opens gates; writing a bit
+to `+0x58` closes one (MediaTek's driver writes single bits to both). Ours
+used to close a gate by writing `+0x30` without its bit, which closed nothing.
+SPI1's and the I3C controllers' clocks then stayed on after their first
+transfer (`+0x30` read `0x0060_401b` idle; now `0x1b`). Fixing this did not
+change the wake fault with bit 7. **tested**
+
 ### Caches and the MPU
 
 MediaTek's firmware sets `MCTREN` to `0x3f` (I-cache, D-cache, ITCM, DTCM, BTB,
