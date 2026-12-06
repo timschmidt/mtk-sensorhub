@@ -982,8 +982,56 @@ modem writes off the ring when CCIF2 interrupts. Tried on the phone after a
 hub restart: the kernel ran the whole handshake (the ring header is in place,
 read back through `phys-read`; MD_STATE 2 arrived), the modem stayed on LTE
 with data working, and idle stayed at 100 % on the sleep clock. The modem has
-not sent anything on the ring since (IRQ 34 never fired). A modem restart (the
-STOP answer) is **untested**; the handshake is **tested**.
+not sent anything on the ring since (IRQ 34 never fired). The handshake is
+**tested**.
+
+A modem restart, asked of the kernel with `CCCI_IOC_MD_RESET` (`0x4300`, an
+ioctl any CCCI port passes on; `/dev/ccci_ccb_ctrl` was free): the kernel sent
+MD_STATE 0, took our STOP ("MD INVALID, scp send ack to ap"), and once the
+modem was back ran the handshake again ("modem ring at 8e810000", MD_STATE 2),
+all within 40 s. **tested** Cellular data did not come back by itself
+afterwards; with MediaTek's firmware it did not either, minutes later, so
+that belongs to the port's cellular service, which recovers on a restart.
+
+
+## The audio services
+
+Read from MediaTek's image and the vendor kernel's drivers (the analysis, with
+addresses, is kept with the session notes). MediaTek's SCP firmware carries two
+audio services, not three:
+
+- **Voice wake-up (VOW).** IPI 0 in (9 words), 1 out (acks), 2 out (data). It
+  drives a VOW receive FIFO at `0x7002_3000`, the PMIC's VOW registers
+  (`0x230a`, `0x232a`, `0x232c`) through the SCP's own PMIC wrapper at
+  `0x7002_2000`, DMA between DRAM and SRAM, and, for echo cancellation, AFE IRQ
+  15 and the AWB memory agent (the AFE seen at `0x8121_0000`). The keyword
+  spotter is MediaTek's closed library ("LIB-R.4.4.P2.H.S" v9.1.5, Nov 2021),
+  about 33 KB in SRAM, an HMM speaker-verification spotter that takes models
+  in a proprietary format from Android's sound-trigger HAL through
+  `/dev/vow`. The echo canceller ("SigAec", v1.6) is the only audio code in
+  DRAM. The vendor kernel's modules send VOW messages of 11 words into the
+  9-word pin, which the kernel itself refuses, and drop replies without the
+  magic byte `0x98`, which this image does not write: VOW cannot work on this
+  kernel with MediaTek's firmware either (read from the kernel's source, not
+  tried). **seen**
+- **Ultrasound proximity.** IPI 26 in, 27 out (acks, magic byte `0x89` in the
+  third byte), 28 out. MediaTek's engine here is its demo stub
+  (`demo_ultrasound_engine.c`): it logs and copies a canned tone; nothing in
+  the image detects anything, and IPI 28 only ever carries PCM-dump notices.
+  **seen**
+- **Speaker protection** is not on the SCP. IPI 42 is named in the device
+  tree but neither the image nor the kernel uses it; the amplifier (Foursemi
+  FS1894, on the application processor's I2C 6) is protected by Android
+  userspace.
+
+On the port, `mtk-vow` is never loaded (no device-tree node), the ultrasound
+PCM driver probes as a dependency of the sound card but has no user, and no
+Linux userspace exists for either. Ours answers neither service, and nothing
+waits on it: unknown messages are taken and logged, so the kernel never times
+out on the mailbox. An ultrasound command would fail cleanly in the kernel
+after its wait for an ack. Serving VOW would mean an open keyword spotter, the
+PMIC and AFE set-up and new userspace; it is **open**, and a superset of what
+works with MediaTek's firmware on this kernel, which is nothing.
 
 ## Quirks on the Linux side
 

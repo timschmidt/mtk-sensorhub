@@ -49,7 +49,8 @@ kernel works with it:
 - a log, through a kernel message that the kernel prints.
 
 Not yet: a dependable double tap (about three in five are caught); voice
-wake-up and the other audio services MediaTek's firmware provides.
+wake-up, which MediaTek's firmware carries but which cannot work with this
+phone's kernel (see docs/HARDWARE.md, "The audio services").
 
 What we know about the hardware, and how we know it, is in
 [docs/HARDWARE.md](docs/HARDWARE.md): none of it is documented by MediaTek.
