@@ -449,7 +449,10 @@ the image falls out of step, and matched:
   above it raises the thresholds once (6600, 5100). Its calibration takes three
   readings at rest (failing above 13000 or spread over 40) and puts the
   thresholds 2200 and 1700 above the highest. Lying on the desk it reads 0.
-  Near by hand: **untried**.
+  By hand: covering and uncovering the top of the screen switched near and
+  far each time (the reading at rest settled at 2528, so near above 4728);
+  "worked well enough". The double chop, tried again after the IMU's new
+  set-up, still toggles the flashlight. **tested**
 
 **The sensor lists compared.** Enabling each type from 1 to 79 through
 `/dev/hf_manager` (the kernel refuses types the hub did not list): MediaTek's
