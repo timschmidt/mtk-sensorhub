@@ -412,6 +412,15 @@ static ANNOUNCED_WP: AtomicU32 = AtomicU32::new(u32::MAX);
 pub static NOTIFY_SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// Whether the kernel has masked notifications (system suspend).
 static NOTIFY_MASKED: AtomicBool = AtomicBool::new(false);
+/// Raised when the kernel unmasks notifications (it has resumed).
+pub static UNMASKED: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Whether the kernel has masked notifications: it is suspended, and only
+/// wake-up sensors may wake it.
+pub fn masked() -> bool {
+    NOTIFY_MASKED.load(Ordering::Relaxed)
+}
 /// A wake-up sensor's item is in the ring, not yet announced.
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 /// Notifications held back while masked.
@@ -595,6 +604,7 @@ async fn control(message: &Message) {
             }
             ctrl::UNMASK_NOTIFY => {
                 NOTIFY_MASKED.store(false, Ordering::Relaxed);
+                UNMASKED.signal(());
                 UNMASKS.fetch_add(1, Ordering::Relaxed);
                 0
             }

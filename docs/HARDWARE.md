@@ -467,6 +467,17 @@ try gave none: it ran outside the capture. A test build that began from a
 sideways reference fired on a phone lying flat, which separated the detector
 and its delivery from the motion. **tested**
 
+**Our log woke the suspended phone.** Once the phone suspended on its own
+(after the port's sleep chain was fixed), it slept only 22 % of ten minutes,
+33 suspends of a few seconds: "Resume caused by misconfigured IRQ 301
+scp_mboxdev", our mailbox. The kernel masks sensor notifications while
+suspended, but our log lines (the status block every 20 s among them) still
+went out, and each woke it. The logger now holds its lines while
+notifications are masked and sends them after the kernel unmasks; the pin
+watcher no longer re-raises an unread pin meanwhile (the first raise already
+woke the kernel once). The next ten minutes: 82-89 % suspended, a stretch of
+6½ minutes, the remaining wakes from Wi-Fi/Bluetooth (`CONN2AP`). **tested**
+
 **iio-sensor-proxy's polling.** The proxy reads the accelerometer through
 `jellystar-iio`'s raw files about twice a second, each read one enable and
 one disable (the driver keeps a sample 75 ms, so x, y and z cost one). With

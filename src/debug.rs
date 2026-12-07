@@ -101,6 +101,12 @@ macro_rules! log {
 pub async fn logger() {
     loop {
         let line = LOG.receive().await;
+        // Not while the kernel is suspended: each message wakes the phone
+        // ("Resume caused by ... scp_mboxdev"), every 20 s for the status
+        // lines alone. Hold the line until it resumes.
+        while crate::hub::masked() {
+            crate::hub::UNMASKED.wait().await;
+        }
         let mut words = [0u32; 10];
         words[0] = line.kind;
         words[1] = line.value;

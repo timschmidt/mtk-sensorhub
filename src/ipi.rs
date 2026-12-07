@@ -230,7 +230,9 @@ pub async fn watch_pins() {
             for (m, last) in seen.iter_mut().enumerate() {
                 let pins = mbox::outgoing(m).read();
                 let stuck = pins & *last;
-                if stuck != 0 {
+                // Not while the kernel is suspended: the raised pin already
+                // woke it once, and each raise would wake it again.
+                if stuck != 0 && !crate::hub::masked() {
                     RERAISED.fetch_add(1, Ordering::Relaxed);
                     mbox::outgoing(m).write(stuck);
                 }
